@@ -1,8 +1,7 @@
 """Capture the CPU-independent speculative decode graph without changing token policy.
 
-When `ArchProfile.unified_decode_graph` is enabled (default True on Hopper SM90,
-env-overridable via `UNIFIED_DECODE_GRAPH` on SM120), captures a unified
-device-driven full-step CUDA graph (MTP d1/d2 proposals -> T=4 main model ->
+When `ArchProfile.unified_decode_graph` is enabled (UNIFIED_DECODE_GRAPH=1), captures a
+unified device-driven full-step CUDA graph (MTP d1/d2 proposals -> T=4 main model ->
 exact sampler -> device-side KV/MTP/GDN conditional rollback -> next-step d0 MTP
 proposal -> packed int32 metadata), eliminating the mid-step host synchronization
 bubble and ~18 eager kernel launches per decode step.

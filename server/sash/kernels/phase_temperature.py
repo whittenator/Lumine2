@@ -19,8 +19,8 @@ _IM_END = tl.constexpr(st.IM_END_ID)
 
 
 _TOP_P_IMPL = config.get_str('PHASE_TOP_P_IMPL')
-if _TOP_P_IMPL not in ('auto', 'torch', 'segmented', 'bf16_histogram'):
-    raise ValueError('PHASE_TOP_P_IMPL must be auto, torch, segmented, or bf16_histogram')
+if _TOP_P_IMPL not in ('auto', 'torch', 'bf16_histogram'):
+    raise ValueError('PHASE_TOP_P_IMPL must be auto, torch, or bf16_histogram')
 
 _BF16_HIST_WORKSPACES = {}
 
@@ -211,12 +211,7 @@ def scale_target(logits, tokens, state, reasoning_temperature, action_temperatur
                     filter_bf16_top_p_(scaled, logits.bfloat16(), phases, reasoning_top_p,
                                        workspace=ws, action_top_p=1.0)
                 else:
-                    if (_TOP_P_IMPL == 'segmented' and scaled.dtype == torch.float32
-                            and scaled.shape[-1] > 4096):
-                        from sash.kernels.phase_segmented_sort import sort_reasoning_rows
-                        ordered, indices = sort_reasoning_rows(scaled, phases)
-                    else:
-                        ordered, indices = scaled.sort(dim=-1, descending=True)
+                    ordered, indices = scaled.sort(dim=-1, descending=True)
                     probabilities = ordered.softmax(dim=-1)
                     remove_sorted = (probabilities.cumsum(dim=-1) - probabilities) >= float(reasoning_top_p)
                     remove_sorted[:, 0] = False
@@ -248,15 +243,7 @@ def scale_target(logits, tokens, state, reasoning_temperature, action_temperatur
         # Retain the first token crossing p, with at least one token per row.
         # Filter AFTER temperature scaling. Inactive phases (top_p >= 1.0) remain
         # bit-for-bit intact.
-        # PyTorch's <=4096 CUDA small-sort path may use unstable tie ordering.
-        # Keep that path unchanged; the full model vocabulary uses its stable
-        # segmented sort, matching CUB's stable descending ordering.
-        if (_TOP_P_IMPL == 'segmented' and action_top_p >= 1.0 and scaled.is_cuda
-                and scaled.dtype == torch.float32 and scaled.shape[-1] > 4096):
-            from sash.kernels.phase_segmented_sort import sort_reasoning_rows
-            ordered, indices = sort_reasoning_rows(scaled, phases)
-        else:
-            ordered, indices = scaled.sort(dim=-1, descending=True)
+        ordered, indices = scaled.sort(dim=-1, descending=True)
         probabilities = ordered.softmax(dim=-1)
         row_top_p = torch.where(phases, float(reasoning_top_p), float(action_top_p)).to(probabilities.dtype)
         active = (phases if action_top_p >= 1.0

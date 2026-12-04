@@ -11,21 +11,20 @@ if str(ROOT) not in sys.path:
 
 from sash import config
 
-# Variables owned by CUDA, PyTorch, CUTLASS or the OS rather than this project.
-EXTERNAL = {"CUDA_VISIBLE_DEVICES", "XDG_CACHE_HOME", "TORCH_EXTENSIONS_DIR",
-            "TORCH_CUDA_ARCH_LIST", "CUTE_DSL_ARCH"}
+# Variables owned by ROCm, PyTorch or the OS rather than this project.
+EXTERNAL = {"HIP_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES", "XDG_CACHE_HOME"}
 
 
 class ApplyDefaultsTests(unittest.TestCase):
     def test_every_static_default_and_the_attention_backend_are_filled_in(self):
         env = {}
         config.apply_defaults(env)
-        self.assertEqual(env["ATTENTION_BACKEND"], config.recommended_backend())
+        self.assertEqual(env["ATTENTION_BACKEND"], "sdpa")
         for setting in config.SETTINGS:
             if setting.default is not None:
                 self.assertEqual(env[setting.name], setting.default, setting.name)
         self.assertNotIn("MODEL_PATH", env)
-        self.assertNotIn("UNIFIED_DECODE_GRAPH", env)  # hardware-dependent default
+        self.assertEqual(env["UNIFIED_DECODE_GRAPH"], "0")  # experimental on ROCm
 
     def test_explicit_values_win_and_applying_twice_changes_nothing(self):
         env = {"ATTENTION_BACKEND": "fa2", "MAX_LEN": "4096", "ACTION_TOP_P": "0.9"}
@@ -67,12 +66,17 @@ class GetterTests(unittest.TestCase):
                 self.assertIs(config.get_bool("SPEC_DIAG", environ={"SPEC_DIAG": raw}), expected)
         self.assertFalse(config.get_bool("SPEC_DIAG", environ={}))
 
-    def test_hardware_dependent_defaults_must_be_supplied(self):
-        self.assertTrue(config.get_bool("VIT_FP8_OPT", True, environ={}))
-        self.assertFalse(config.get_bool("VIT_FP8_OPT", True, environ={"VIT_FP8_OPT": "0"}))
-        self.assertEqual(config.get_int("SM90_FP8_NSPLIT", 33, environ={}), 33)
+    def test_defaults_without_a_static_value_must_be_supplied(self):
+        self.assertEqual(config.get_int("ACTION_WINDOW_FRAMES", 120, environ={}), 120)
+        self.assertEqual(
+            config.get_int("ACTION_WINDOW_FRAMES", 120, environ={"ACTION_WINDOW_FRAMES": "90"}), 90)
         with self.assertRaises(KeyError):
-            config.get_bool("VIT_FP8_OPT", environ={})
+            config.get_int("ACTION_WINDOW_FRAMES", environ={})
+
+    def test_attention_backend_choices(self):
+        config.validate({"ATTENTION_BACKEND": "fa2"})
+        with self.assertRaisesRegex(ValueError, "ATTENTION_BACKEND"):
+            config.validate({"ATTENTION_BACKEND": "fa3"})
 
     def test_numbers(self):
         self.assertEqual(config.get_int("MAX_LEN", environ={}), 131072)
@@ -113,8 +117,7 @@ class RegistryTests(unittest.TestCase):
             text = (ROOT / name).read_text(encoding="utf-8")
             for match in read.finditer(text):
                 var = match.group(1)
-                # tp2_runtime saves and restores TP_RANK around spawning Rank 1.
-                if var in EXTERNAL or (name == "sash/kernels/tp2_runtime.py" and var == "TP_RANK"):
+                if var in EXTERNAL:
                     continue
                 offenders.append(f"{name}: {var}")
         self.assertEqual(offenders, [], "read these through config.get_*()")

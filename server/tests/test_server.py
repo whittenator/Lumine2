@@ -382,8 +382,6 @@ def check_async_sash_bit_exact_parity():
                         f"Turn {post_think_turn} after thought prefilled {prompt_toks[post_think_turn]} tok "
                         f"(expected single observation only)"
                     )
-                if h.get("tp_size", 1) == 2:
-                    assert h.get("tp2_consensus_ok") is True, f"TP2 consensus failed: {h}"
                 os.environ["ALLOW_CONTEXT_IMAGE_ECHO"] = "1"
                 resp_echo = client.post(
                     "/v1/chat/completions",

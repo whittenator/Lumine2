@@ -15,7 +15,7 @@ import torch
 
 from sash import config
 from sash.kernels import arch_profile as ap
-from sash.kernels.kv_backend import (ContigBF16Backend, PagedFP8Backend, SM90ContigFP8VTBackend,
+from sash.kernels.kv_backend import (ContigBF16Backend, PagedFP8Backend,
                                      make_kv_backend)
 
 Q_HEADS, KV_HEADS, HEAD_DIM = 4, 2, 8
@@ -76,17 +76,15 @@ def random_qkv(n, dtype, device):
 
 class SelectionTests(unittest.TestCase):
     def test_bf16_is_opt_in_on_every_architecture(self):
-        for capability, sm_count, fp8_backend in (((9, 0), 132, SM90ContigFP8VTBackend),
-                                                   ((12, 0), 170, PagedFP8Backend),
-                                                   ((8, 9), 128, PagedFP8Backend)):
-            with self.subTest(capability=capability):
-                prof = ap.resolve_arch_profile(capability, sm_count=sm_count, kv_heads=KV_HEADS, env={})
+        for gfx, cu_count, fp8_backend in (("gfx1201", 64, PagedFP8Backend),
+                                           ("gfx1200", 32, PagedFP8Backend)):
+            with self.subTest(gfx=gfx):
+                prof = ap.resolve_arch_profile(gfx, cu_count=cu_count, env={})
                 default = make_kv_backend(prof, Q_HEADS, KV_HEADS, HEAD_DIM, torch.bfloat16)
                 self.assertIsInstance(default, fp8_backend)
                 bf16 = make_kv_backend(prof, Q_HEADS, KV_HEADS, HEAD_DIM, torch.bfloat16, "bf16")
                 self.assertIsInstance(bf16, ContigBF16Backend)
                 self.assertEqual((bf16.kind, bf16.kv_dtype_name), ("contig_bf16", "bf16"))
-                self.assertFalse(bf16.is_sm90_contig_fp8 or bf16.uses_sm120_prefill)
 
     def test_setting_defaults_to_fp8_and_rejects_unknown_values(self):
         self.assertEqual(config.get_str("KV_CACHE_DTYPE", environ={}), "fp8")
@@ -94,14 +92,14 @@ class SelectionTests(unittest.TestCase):
         for value in ("fp16", "BF16", "1"):
             with self.subTest(value=value), self.assertRaisesRegex(ValueError, "KV_CACHE_DTYPE"):
                 config.validate({"KV_CACHE_DTYPE": value})
-        prof = ap.resolve_arch_profile((12, 0), sm_count=170, kv_heads=KV_HEADS, env={})
+        prof = ap.resolve_arch_profile("gfx1201", cu_count=64, env={})
         with self.assertRaisesRegex(ValueError, "KV_CACHE_DTYPE"):
             make_kv_backend(prof, Q_HEADS, KV_HEADS, HEAD_DIM, torch.bfloat16, "fp16")
 
 
 class CacheTests(unittest.TestCase):
     def setUp(self):
-        prof = ap.resolve_arch_profile((12, 0), sm_count=170, kv_heads=KV_HEADS, env={})
+        prof = ap.resolve_arch_profile("gfx1201", cu_count=64, env={})
         self.backend = make_kv_backend(prof, Q_HEADS, KV_HEADS, HEAD_DIM, torch.float32, "bf16")
         self.ex = types.SimpleNamespace(kv={0: self.backend.alloc(64, "cpu")})
 
@@ -148,9 +146,7 @@ class CacheTests(unittest.TestCase):
                 torch.testing.assert_close(vc, expected_v, rtol=0, atol=0)
 
 
-def _has_flash_attn():
-    if not torch.cuda.is_available():
-        return False
+def _has_attention_backend():
     try:
         from sash.kernels import attention_backend  # noqa: F401
         return True
@@ -158,19 +154,22 @@ def _has_flash_attn():
         return False
 
 
-@unittest.skipUnless(_has_flash_attn(), "CUDA and FlashAttention required")
-class FlashAttentionTests(unittest.TestCase):
-    def test_real_flash_attention_matches_reference(self):
-        prof = ap.get_arch_profile("cuda", kv_heads=KV_HEADS)
+@unittest.skipUnless(_has_attention_backend(), "attention backend unavailable")
+class AttentionBackendTests(unittest.TestCase):
+    """The real attention backend (SDPA by default), on the GPU when one is visible."""
+
+    def test_real_attention_backend_matches_reference(self):
+        device = "cuda" if torch.cuda.is_available() else "cpu"
+        prof = ap.get_arch_profile(device, kv_heads=KV_HEADS)
         backend = make_kv_backend(prof, Q_HEADS, KV_HEADS, 128, torch.bfloat16, "bf16")
         global HEAD_DIM
-        saved, HEAD_DIM = HEAD_DIM, 128   # FlashAttention needs a realistic head size
+        saved, HEAD_DIM = HEAD_DIM, 128   # a realistic head size
         try:
-            q, k, v = random_qkv(1100, torch.bfloat16, "cuda")
+            q, k, v = random_qkv(1100, torch.bfloat16, device)
         finally:
             HEAD_DIM = saved
-        ex = types.SimpleNamespace(kv={0: backend.alloc(2048, "cuda")})
-        out, n = run_turns(backend, ex, q, k, v, (512, 300, 264), 6, "cuda")
+        ex = types.SimpleNamespace(kv={0: backend.alloc(2048, device)})
+        out, n = run_turns(backend, ex, q, k, v, (512, 300, 264), 6, device)
         expected = reference_attention(q[:, :n].cpu(), k[:, :n].cpu(), v[:, :n].cpu())
         torch.testing.assert_close(out.float().cpu(), expected.float(), rtol=2e-2, atol=2e-2)
 

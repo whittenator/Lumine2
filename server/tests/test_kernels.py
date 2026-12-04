@@ -334,7 +334,7 @@ class KernelSelfTests(unittest.TestCase):
         from sash.engine import (load_weights, MODEL_PATH,
                            N_LAYERS, ATTN_LAYERS, HIDDEN, DTYPE, DN_KEY_HEADS,
                            DN_VAL_HEADS, DN_DIM, DN_CONV, fp8_linear)
-        from causal_conv1d import causal_conv1d_fn
+        from sash.kernels.causal_conv1d import causal_conv1d_fn
 
         w  = load_weights(MODEL_PATH)
         gdn_idx = [i for i in range(N_LAYERS) if i not in ATTN_LAYERS][0]

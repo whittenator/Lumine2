@@ -3,10 +3,11 @@ import sash.kernels.kernels as _kernels_mod
 import torch
 import triton
 import triton.language as tl
-from sash.kernels.arch_profile import get_arch_profile, is_sm90_gpu
+from sash.kernels.arch_profile import get_arch_profile
 from sash.kernels.kernels import fp8w_bf16a_gemm as _original, _fp8w_bf16a_kernel
 
-# SM120 (RTX 5090) L2-cold tuned configs: (BLOCK_N, BLOCK_K, num_stages, num_warps)
+# Decode GEMV configs: (BLOCK_N, BLOCK_K, num_stages, num_warps).
+# Inherited from RTX 5090 tuning; retune on RDNA4.
 _CONFIGS = {
     (4, 4096, 12288): (32, 512, 3, 4),
     (4, 4096, 4096):  (32, 512, 3, 4),
@@ -20,10 +21,10 @@ _CONFIGS = {
     (1, 4096, 8192):  (32, 512, 3, 4),
 }
 
-# Hopper SM90 (H100 NVL, 132 SMs) L2-cold deterministic configs keyed by (N, K)
-# for ALL decode token counts 1 <= M <= 4 (eliminates M=2,3 unaligned fallback cliff):
-# (BLOCK_N, BLOCK_K, num_stages, num_warps, SPLIT_K)
-_SM90_SHAPE_CONFIGS = {
+# FP8->FP16 Split-K decode GEMV configs (DECODE_GEMV_F16=1) keyed by (N, K) for all
+# decode token counts 1 <= M <= 4: (BLOCK_N, BLOCK_K, num_stages, num_warps, SPLIT_K).
+# Inherited from H100 tuning; retune on RDNA4.
+_F16_SHAPE_CONFIGS = {
     (4096, 12288):  (64, 256, 4, 4, 4),
     (4096, 4096):   (64, 256, 3, 4, 4),
     (24576, 4096):  (64, 256, 3, 4, 1),
@@ -32,18 +33,10 @@ _SM90_SHAPE_CONFIGS = {
     (4096, 8192):   (64, 256, 4, 4, 4),
     (65536, 4096):  (64, 256, 3, 4, 1),
     (248320, 4096): (64, 256, 3, 4, 1),
-    # TP2 sharded Qwen3.5-9B / MTP / Vocab shapes (H100 NVL CUDA-graph tuned)
-    (4096, 6144):   (64, 256, 4, 4, 4),
-    (4096, 2048):   (64, 128, 4, 4, 4),
-    (12288, 4096):  (32, 256, 4, 4, 1),
-    (6176, 4096):   (64, 256, 4, 4, 2),
-    (5120, 4096):   (64, 256, 4, 4, 2),
-    (32768, 4096):  (64, 256, 3, 4, 1),
-    (124160, 4096): (64, 256, 3, 4, 1),
 }
 
-# Native FP8xFP8 SM90 decode configs (H100 NVL CUDA-graph tuned)
-_SM90_FP8A_SHAPE_CONFIGS = {
+# FP8xFP8 decode configs (FUSED_FP8_DECODE=1). Inherited from H100 tuning; retune on RDNA4.
+_FP8A_SHAPE_CONFIGS = {
     (4096, 12288):  (64, 256, 4, 4, 4),
     (4096, 4096):   (64, 128, 4, 4, 4),
     (24576, 4096):  (64, 256, 3, 4, 1),
@@ -52,29 +45,20 @@ _SM90_FP8A_SHAPE_CONFIGS = {
     (4096, 8192):   (64, 256, 4, 4, 4),
     (65536, 4096):  (64, 256, 3, 4, 1),
     (248320, 4096): (64, 256, 3, 4, 1),
-    # TP2 sharded Qwen3.5-9B decode trunk shapes
-    (4096, 6144):   (64, 256, 4, 4, 4),
-    (4096, 2048):   (64, 128, 4, 4, 4),
-    (12288, 4096):  (32, 256, 4, 4, 1),
-    (6176, 4096):   (64, 256, 4, 4, 2),
-    (5120, 4096):   (64, 256, 4, 4, 2),
-    (32768, 4096):  (64, 256, 3, 4, 1),
-    (124160, 4096): (64, 256, 3, 4, 1),
 }
 
 @triton.jit
-def _fp8w_f16a_sm90_kernel(
+def _fp8w_f16a_kernel(
     X_ptr, W_ptr, WS_ptr, Out_ptr,
     M, N, K,
     stride_xm, stride_xk, stride_wn, stride_wk,
     BLOCK_M: tl.constexpr, BLOCK_N: tl.constexpr, BLOCK_K: tl.constexpr,
     SPLIT_K: tl.constexpr,
 ):
-    """Hopper SM90 FP8-weight x BF16-activation GEMV via native FP8->FP16 unpack.
+    """FP8-weight x BF16-activation Split-K GEMV via FP8->FP16 unpack.
 
-    On SM90, `cvt.rn.f16x2.e4m3x2` unpacks two FP8 weights to FP16 in 1 instruction
-    (exact for all 254 finite E4M3 codes). Activations (M<=4) are cast BF16->FP16
-    and dot products accumulate in FP32 before BF16 epilogue.
+    FP8->FP16 is exact for all 254 finite E4M3 codes. Activations (M<=4) are cast
+    BF16->FP16 and dot products accumulate in FP32 before the BF16 epilogue.
     """
     pid_n = tl.program_id(0)
     pid_k = tl.program_id(1)
@@ -122,14 +106,14 @@ def _fp8w_f16a_sm90_kernel(
 
 
 @triton.jit
-def _fp8w_fp8a_sm90_kernel(
+def _fp8w_fp8a_kernel(
     X_ptr, XS_ptr, W_ptr, WS_ptr, Out_ptr,
     M, N, K,
     stride_xm, stride_xk, stride_wn, stride_wk,
     BLOCK_M: tl.constexpr, BLOCK_N: tl.constexpr, BLOCK_K: tl.constexpr,
     SPLIT_K: tl.constexpr,
 ):
-    """Hopper SM90 native FP8xFP8 decode GEMM (row-wise FP8 activations, per-col FP8 weights)."""
+    """FP8xFP8 decode GEMM (row-wise FP8 activations, per-col FP8 weights)."""
     pid_n = tl.program_id(0)
     pid_k = tl.program_id(1)
     offs_m = tl.arange(0, BLOCK_M)
@@ -194,7 +178,7 @@ def _splitk_reduce_kernel(
     tl.store(Out_ptr + pid_m * N + offs_n, (acc * ws).to(tl.bfloat16), mask=mask)
 
 
-# ── SM90 Fused Split-K Epilogue & Activation-Quantization Kernels ────────────
+# ── Fused Split-K Epilogue & Activation-Quantization Kernels ────────────
 @triton.jit
 def _gemma_rms_norm_fp8_row_kernel(
     X_ptr, NormW_ptr, Out_ptr, Scale_ptr,
@@ -339,8 +323,8 @@ def _fused_gdn_norm4_fp8_row_kernel(
 _SPLITK_SCRATCH = {}
 
 
-def _is_sm90_device(device) -> bool:
-    return is_sm90_gpu(device)
+def _use_f16_gemv(device) -> bool:
+    return get_arch_profile(device).decode_gemv_f16
 
 
 def is_fused_fp8_decode_enabled(device) -> bool:
@@ -433,10 +417,10 @@ def fp8a_decode_gemm(x_fp8: torch.Tensor, x_scale: torch.Tensor, w_fp8: torch.Te
     """Native FP8xFP8 decode GEMM returning BF16 [M, N] (uses SPLIT_K=1 when configured)."""
     m, k = x_fp8.shape
     n = w_fp8.shape[0]
-    bn, bk, stages, warps, split_k = _SM90_FP8A_SHAPE_CONFIGS.get((n, k), (64, 256, 3, 4, 1))
+    bn, bk, stages, warps, split_k = _FP8A_SHAPE_CONFIGS.get((n, k), (64, 256, 3, 4, 1))
     out = torch.empty((m, n), dtype=torch.bfloat16, device=x_fp8.device)
     if split_k == 1:
-        _fp8w_fp8a_sm90_kernel[(triton.cdiv(n, bn), 1)](
+        _fp8w_fp8a_kernel[(triton.cdiv(n, bn), 1)](
             x_fp8, x_scale, w_fp8, w_scale.flatten(), out, m, n, k,
             x_fp8.stride(0), x_fp8.stride(1), w_fp8.stride(0), w_fp8.stride(1),
             BLOCK_M=16, BLOCK_N=bn, BLOCK_K=bk, SPLIT_K=1,
@@ -447,7 +431,7 @@ def fp8a_decode_gemm(x_fp8: torch.Tensor, x_scale: torch.Tensor, w_fp8: torch.Te
         if part is None:
             part = torch.empty((split_k, m, n), dtype=torch.float32, device=x_fp8.device)
             _SPLITK_SCRATCH[skey] = part
-        _fp8w_fp8a_sm90_kernel[(triton.cdiv(n, bn), split_k)](
+        _fp8w_fp8a_kernel[(triton.cdiv(n, bn), split_k)](
             x_fp8, x_scale, w_fp8, w_scale.flatten(), part, m, n, k,
             x_fp8.stride(0), x_fp8.stride(1), w_fp8.stride(0), w_fp8.stride(1),
             BLOCK_M=16, BLOCK_N=bn, BLOCK_K=bk, SPLIT_K=split_k,
@@ -462,14 +446,14 @@ def fp8a_decode_gemm_part(x_fp8: torch.Tensor, x_scale: torch.Tensor, w_fp8: tor
     """Split-K FP8xFP8 decode GEMM returning raw FP32 partials [SPLIT_K, M, N] for fused epilogue."""
     m, k = x_fp8.shape
     n = w_fp8.shape[0]
-    bn, bk, stages, warps, split_k = _SM90_FP8A_SHAPE_CONFIGS.get((n, k), (64, 256, 4, 4, 4))
+    bn, bk, stages, warps, split_k = _FP8A_SHAPE_CONFIGS.get((n, k), (64, 256, 4, 4, 4))
     assert split_k > 1, f"fp8a_decode_gemm_part expects split_k > 1 for ({n}, {k})"
     skey = (split_k, m, n, x_fp8.device)
     part = _SPLITK_SCRATCH.get(skey)
     if part is None:
         part = torch.empty((split_k, m, n), dtype=torch.float32, device=x_fp8.device)
         _SPLITK_SCRATCH[skey] = part
-    _fp8w_fp8a_sm90_kernel[(triton.cdiv(n, bn), split_k)](
+    _fp8w_fp8a_kernel[(triton.cdiv(n, bn), split_k)](
         x_fp8, x_scale, w_fp8, w_scale.flatten(), part, m, n, k,
         x_fp8.stride(0), x_fp8.stride(1), w_fp8.stride(0), w_fp8.stride(1),
         BLOCK_M=16, BLOCK_N=bn, BLOCK_K=bk, SPLIT_K=split_k,
@@ -482,16 +466,16 @@ def fp8w_bf16a_gemm(x, w_fp8, w_scale):
     k = orig[-1]
     m = x.numel() // k
     n = w_fp8.shape[0]
-    if x.is_cuda and 1 <= m <= 4 and _is_sm90_device(x.device):
-        sm90_cfg = _SM90_SHAPE_CONFIGS.get((n, k))
-        if sm90_cfg is not None:
+    if x.is_cuda and 1 <= m <= 4 and _use_f16_gemv(x.device):
+        f16_cfg = _F16_SHAPE_CONFIGS.get((n, k))
+        if f16_cfg is not None:
             assert w_fp8.dtype == torch.float8_e4m3fn
             assert w_fp8.is_contiguous() and w_fp8.shape[1] == k
             x2d = x.reshape(m, k).contiguous()
             out = torch.empty(m, n, dtype=torch.bfloat16, device=x.device)
-            bn, bk, stages, warps, split_k = sm90_cfg
+            bn, bk, stages, warps, split_k = f16_cfg
             if split_k == 1:
-                _fp8w_f16a_sm90_kernel[(triton.cdiv(n, bn), 1)](
+                _fp8w_f16a_kernel[(triton.cdiv(n, bn), 1)](
                     x2d, w_fp8, w_scale.flatten(), out, m, n, k,
                     x2d.stride(0), x2d.stride(1), w_fp8.stride(0), w_fp8.stride(1),
                     BLOCK_M=16, BLOCK_N=bn, BLOCK_K=bk, SPLIT_K=1,
@@ -502,7 +486,7 @@ def fp8w_bf16a_gemm(x, w_fp8, w_scale):
                 if part is None:
                     part = torch.empty((split_k, m, n), dtype=torch.float32, device=x.device)
                     _SPLITK_SCRATCH[skey] = part
-                _fp8w_f16a_sm90_kernel[(triton.cdiv(n, bn), split_k)](
+                _fp8w_f16a_kernel[(triton.cdiv(n, bn), split_k)](
                     x2d, w_fp8, w_scale.flatten(), part, m, n, k,
                     x2d.stride(0), x2d.stride(1), w_fp8.stride(0), w_fp8.stride(1),
                     BLOCK_M=16, BLOCK_N=bn, BLOCK_K=bk, SPLIT_K=split_k,

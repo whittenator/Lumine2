@@ -1,6 +1,10 @@
 <h1 align="center">服务端安装指南</h1>
 <p align="center">从环境准备到服务就绪，按顺序完成以下五步。</p>
 <p align="center"><a href="INSTALL.md">English</a> · <strong>简体中文</strong></p>
+
+> [!NOTE]
+> 本仓库为 ROCm 分支（AMD Radeon RX 9070 XT）。本中文文档仍描述上游 NVIDIA 版本；ROCm 安装说明请参见英文文档 [server/docs/INSTALL.md](INSTALL.md).
+
 <p align="center"><a href="../../README.zh-CN.md#quick-start">快速开始</a> · <a href="../README.zh-CN.md">服务端首页</a> · <a href="CONFIGURATION.zh-CN.md">配置附录</a> · <a href="../../client/docs/INSTALL.zh-CN.md">客户端安装</a></p>
 
 <table align="center" width="100%" style="display: table; width: 100%; table-layout: fixed;">

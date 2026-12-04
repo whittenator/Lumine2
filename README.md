@@ -9,6 +9,9 @@
 
 <p align="center"><strong>English</strong> · <a href="README.zh-CN.md">简体中文</a></p>
 
+> [!NOTE]
+> **ROCm fork.** This fork's Server runs on an **AMD Radeon RX 9070 XT** (RDNA4, gfx1201) through ROCm on WSL2, instead of NVIDIA GPUs. The NVIDIA-only paths were removed. Performance and VRAM figures below are upstream results on NVIDIA hardware; the 9070 XT has 16 GB shared with the game, so plan on a shorter context (`MAX_LEN`). See the [ROCm installation guide](server/docs/INSTALL.md).
+
 <p align="center">
   <a href="docs/teaser.jpg"><img src="docs/teaser.jpg" width="100%" alt="Lumine 2: real-time generalist agent completing full-length AAA games"></a>
 </p>
@@ -32,7 +35,7 @@
   <tr>
     <td width="50%" align="center" valign="top">
       <h3 align="center">Lumine 2 Server</h3>
-      <p align="center">Real-time FP8 serving engine<br>SASH context management · OpenAI API<br><sub>Linux / WSL2 · Python 3.13 · CUDA 13.0 / 13.3</sub></p>
+      <p align="center">Real-time FP8 serving engine<br>SASH context management · OpenAI API<br><sub>Linux / WSL2 · Python 3.12 · ROCm (RX 9070 XT)</sub></p>
       <p align="center"><a href="server/README.md">Overview</a> · <a href="server/docs/INSTALL.md">Installation</a> · <a href="server/docs/API.md">API</a></p>
     </td>
     <td width="50%" align="center" valign="top">
@@ -45,7 +48,7 @@
 
 | Component | OS | Python | Hardware & Runtime |
 |---|---|---|---|
-| **Server** (`server/`) | Linux `x86_64` (Ubuntu 22.04/24.04 or WSL2) | 3.13 | NVIDIA **RTX 5090** or **H100** (currently the only GPUs adapted and tested; other GPUs are not guaranteed to work); CUDA **13.0 / 13.3**; ≥16 GB VRAM (24 GB+ recommended). |
+| **Server** (`server/`) | Linux `x86_64` (Ubuntu 22.04/24.04 or WSL2) | 3.12 | AMD **Radeon RX 9070 XT** (RDNA4, gfx1201; the only GPU this fork targets); ROCm for WSL / Linux; 16 GB VRAM shared with the game. |
 | **Client** (`client/`) | Windows 10 / 11 | 3.10+ | Running PC game + reachable Server (`localhost` via WSL2 or remote Linux host). |
 
 **Real-Time Inference Speed & VRAM** (one new frame every 200 ms; routine actions must respond within **200 ms**):
@@ -73,7 +76,7 @@ git clone https://github.com/LumineResearch/Lumine2.git
 cd Lumine2
 ```
 
-- **GPU driver:** Install an [NVIDIA Windows driver with CUDA on WSL support](https://docs.nvidia.com/cuda/wsl-user-guide/index.html). Do **not** install a Linux GPU driver inside WSL2. When running on one PC, the game and Server share VRAM; see [environment and VRAM notes](server/docs/INSTALL.md#step-1).
+- **GPU driver and ROCm:** Install a recent AMD Software: Adrenalin Edition driver on Windows, then ROCm for WSL inside Ubuntu, following AMD's [ROCm on Radeon and Ryzen](https://rocm.docs.amd.com/projects/radeon-ryzen/en/latest/) WSL guide. Do **not** install a Linux GPU driver inside WSL2. When running on one PC, the game and Server share VRAM; see [environment and VRAM notes](server/docs/INSTALL.md#step-1).
 - **Model weights:** Download [Lumine2](https://huggingface.co/LumineResearch/Lumine2) or [Lumine2-EN](https://huggingface.co/LumineResearch/Lumine2-EN) from Hugging Face and enter its directory when installing Server. Lumine2 is the model in the technical report (all reported results come from it) and usually thinks in Chinese, even in games with an English UI. Lumine2-EN uses the same recipe and data with a higher share of English: with an English system prompt and English HUD, it thinks in English. It has not been as thoroughly evaluated as Lumine2 and is recommended for English-speaking users. Both share the same Server and Client. For example, with the Hugging Face CLI (requires `huggingface_hub`): `hf download LumineResearch/Lumine2-EN --local-dir ~/models/Lumine2-EN`.
 - **WSL2 (same-PC setup only):** Run in **Windows PowerShell as administrator** (skip if Ubuntu 24.04 already runs under WSL2):
 
@@ -95,7 +98,7 @@ In the **WSL2 Ubuntu terminal**, navigate to the checkout’s `server/` director
 bash install.sh
 
 # Start the server (default: Adaptive Thinking mode, port 8000)
-bash start.sh --idle-reset-secs 3600
+MAX_LEN=65536 bash start.sh --idle-reset-secs 3600
 ```
 
 Wait until you see **`Uvicorn running on ...:8000`** and keep this terminal open.

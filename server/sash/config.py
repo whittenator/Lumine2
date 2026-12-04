@@ -1,7 +1,6 @@
 """Every runtime setting of the serving stack, declared in one place.
 
-Settings are environment variables, because the TP2 Rank-1 worker is spawned
-with a copy of the parent's environment. ``apply_defaults()`` fills in every
+Settings are environment variables. ``apply_defaults()`` fills in every
 unset setting once at startup, and code reads settings only through the typed
 getters below, which reject names that are not declared in ``SETTINGS``.
 
@@ -49,9 +48,9 @@ def _s(name, kind, default, group, help, help_zh, advanced=False, choices=None):
     return Setting(name, kind, default, group, help, help_zh, advanced, choices)
 
 
-MODEL, CONTEXT, SAMPLING, MTP, ACTION, SERVER, HARDWARE, PARALLEL, DEBUG = (
+MODEL, CONTEXT, SAMPLING, MTP, ACTION, SERVER, HARDWARE, DEBUG = (
     "Model", "Context", "Sampling", "Speculative decoding (MTP)", "Action grammar and validation",
-    "Server", "Kernels and hardware", "Tensor parallelism (TP2)", "Diagnostics",
+    "Server", "Kernels and hardware", "Diagnostics",
 )
 
 SETTINGS: tuple[Setting, ...] = (
@@ -106,8 +105,8 @@ SETTINGS: tuple[Setting, ...] = (
        "REASONING_TOP_P to 1.0 takes the zero-sort fast path.",
        "目标模型生成动作时的 top-p 阈值，取值范围为 (0, 1]。ACTION_GRAMMAR=1 时，使用驻留寄存器的稀疏内核，仅处理符合语法的 token；此项与 REASONING_TOP_P 均为 1.0 时，走无需排序的快速路径。"),
     _s("PHASE_TOP_P_IMPL", "str", "auto", SAMPLING,
-       "Top-p kernel: auto, torch, segmented or bf16_histogram.",
-       "Top-p 计算内核，可选 auto、torch、segmented 或 bf16_histogram。", advanced=True),
+       "Top-p kernel: auto, torch or bf16_histogram.",
+       "Top-p 计算内核，可选 auto、torch 或 bf16_histogram。", advanced=True),
     # ── speculative decoding ─────────────────────────────────────────────────
     _s("DRAFT_VOCAB", "path", str(ASSETS / "draft_vocab.json"), MTP,
        "Shortlist vocabulary of the MTP draft head; 0/none/off uses the full vocabulary.",
@@ -163,51 +162,35 @@ SETTINGS: tuple[Setting, ...] = (
        "跳过启动时的 Triton 预热；最初的请求将触发即时编译（JIT）。", advanced=True),
     # ── kernels and hardware ─────────────────────────────────────────────────
     _s("KV_CACHE_DTYPE", "str", "fp8", HARDWARE,
-       "KV cache of the attention layers. fp8 uses the architecture's FP8 layout (paged on "
-       "SM120 and other GPUs, contiguous on SM90); bf16 keeps contiguous BF16 keys and values "
-       "on any GPU: higher precision, twice the KV memory, FlashAttention decode.",
-       "注意力层 KV 缓存的数据类型。fp8 使用对应架构的 FP8 布局（SM120 等 GPU 使用分页布局，SM90 使用连续布局）；bf16 在所有 GPU 上使用连续 BF16 键值缓存，精度更高、KV 显存占用加倍，并使用 FlashAttention 解码。",
+       "KV cache of the attention layers. fp8 uses the paged FP8 layout; bf16 keeps contiguous "
+       "BF16 keys and values: higher precision, twice the KV memory, slower decode on ROCm.",
+       "注意力层 KV 缓存的数据类型。fp8 使用分页 FP8 布局；bf16 使用连续 BF16 键值缓存，精度更高、KV 显存占用加倍，在 ROCm 上解码更慢。",
        choices=("fp8", "bf16")),
-    _s("ATTENTION_BACKEND", "str", None, HARDWARE,
-       "Prefill attention: fa3 (Hopper) or fa2. Default: fa3 on SM90, fa2 elsewhere.",
-       "预填充注意力后端，可选 fa3（Hopper）或 fa2。默认在 SM90 上使用 fa3，在其他 GPU 上使用 fa2。"),
-    _s("SM90_FA3_KV", "bool", "1", HARDWARE,
-       "SM90: contiguous FP8 KV cache with FA3 prefill.",
-       "在 SM90 上使用连续 FP8 KV 缓存，并通过 FA3 执行预填充。", advanced=True),
-    _s("SM90_FP8_NSPLIT", "int", None, HARDWARE,
-       "SM90: split-KV count of FP8 decode attention. Default: from SM count.",
-       "SM90 上 FP8 解码注意力的 split-KV 分块数，默认根据 SM 数量确定。", advanced=True),
+    _s("ATTENTION_BACKEND", "str", "sdpa", HARDWARE,
+       "Attention: sdpa (PyTorch scaled_dot_product_attention) or fa2 (ROCm Triton build of flash-attn).",
+       "注意力后端：sdpa（PyTorch scaled_dot_product_attention）或 fa2（flash-attn 的 ROCm Triton 版本）。",
+       choices=("sdpa", "fa2")),
     _s("FUSED_DECODE_NSPLIT", "int", "32", HARDWARE,
-       "Split count of the fused T=4 decode attention (non-SM90).",
-       "非 SM90 架构上，融合 T=4 解码注意力的分块数。", advanced=True),
-    _s("UNIFIED_DECODE_GRAPH", "bool", None, HARDWARE,
-       "Single CUDA graph per speculative step. Default: on for SM90.",
-       "每个推测解码步骤使用单个 CUDA 图；SM90 默认启用。", advanced=True),
-    _s("FUSED_FP8_DECODE", "bool", None, HARDWARE,
-       "FP8xFP8 decode trunk with fused Split-K epilogues. Default: on for SM90.",
-       "使用 FP8×FP8 解码主干，并融合 Split-K 后处理；SM90 默认启用。", advanced=True),
-    _s("VIT_FP8_OPT", "bool", None, HARDWARE,
-       "FP8 ViT blocks. Default: on for SM90.",
-       "使用 FP8 ViT 模块；SM90 默认启用。", advanced=True),
+       "Split count of the fused T=4 paged FP8 decode attention.",
+       "融合 T=4 分页 FP8 解码注意力的分块数。", advanced=True),
+    _s("UNIFIED_DECODE_GRAPH", "bool", "0", HARDWARE,
+       "Single HIP graph per speculative step (experimental on ROCm).",
+       "每个推测解码步骤使用单个 HIP 图（ROCm 上为实验性功能）。", advanced=True),
+    _s("FUSED_FP8_DECODE", "bool", "0", HARDWARE,
+       "FP8xFP8 decode trunk with fused Split-K epilogues (experimental on ROCm).",
+       "使用 FP8×FP8 解码主干，并融合 Split-K 后处理（ROCm 上为实验性功能）。", advanced=True),
+    _s("DECODE_GEMV_F16", "bool", "0", HARDWARE,
+       "Split-K decode GEMV that unpacks FP8 weights to FP16 (experimental on ROCm).",
+       "解码 GEMV 将 FP8 权重解包为 FP16 并使用 Split-K（ROCm 上为实验性功能）。", advanced=True),
+    _s("VIT_FP8_OPT", "bool", "0", HARDWARE,
+       "FP8 ViT blocks (experimental on ROCm).",
+       "使用 FP8 ViT 模块（ROCm 上为实验性功能）。", advanced=True),
+    _s("FP8_MM_FALLBACK", "bool", "0", HARDWARE,
+       "Skip torch._scaled_mm and run every FP8 GEMM as a BF16 matmul (for hipBLASLt problems).",
+       "跳过 torch._scaled_mm，所有 FP8 GEMM 均以 BF16 矩阵乘法执行（用于排查 hipBLASLt 问题）。", advanced=True),
     _s("GDN_PREFILL_GVA", "bool", "1", HARDWARE,
        "Grouped-value GDN prefill preprocessing.",
        "在 GatedDeltaNet（GDN）预填充阶段启用按 value 分组的预处理。", advanced=True),
-    # ── tensor parallelism ───────────────────────────────────────────────────
-    _s("TP_SIZE", "int", "1", PARALLEL, "1 or 2 GPUs.", "使用 1 张或 2 张 GPU。"),
-    _s("TP2_ALLOW_ANY_PAIR", "bool", "0", PARALLEL,
-       "Accept any peer-capable GPU pair (e.g. NVSwitch SXM5), not only NVLink-bridged NV12.",
-       "允许任意支持 GPU 对等访问的双卡组合（如 NVSwitch SXM5），不局限于 NVLink 桥接的 NV12 组合。"),
-    _s("TP2_ALLOW_PCIE_NV12_PAIR", "bool", "0", PARALLEL,
-       "Accept a PCIe pair reported as NV12.",
-       "允许拓扑报告为 NV12 的 PCIe 双卡组合。", advanced=True),
-    _s("TP2_SHARD_VIT", "bool", "0", PARALLEL, "Shard the ViT across both GPUs.",
-       "将 ViT 分片到两张 GPU 上运行。", advanced=True),
-    _s("TP2_P2P_STRICT_FENCE", "bool", "0", PARALLEL,
-       "Use system-scope fences in the P2P all-reduce.",
-       "在 P2P all-reduce 中使用系统作用域的内存栅栏。", advanced=True),
-    _s("TP_RANK", "int", "0", PARALLEL, "Set by the runtime for the Rank-1 worker; do not set.",
-       "由运行时为 Rank-1 工作进程设置，请勿手动设置。",
-       advanced=True),
     # ── diagnostics ──────────────────────────────────────────────────────────
     _s("STRICT_NO_POST_WARMUP_JIT", "bool", "0", DEBUG,
        "Raise on any Triton compilation after warmup.",
@@ -300,22 +283,9 @@ def validate(environ=None) -> None:
 
 # ── defaults ─────────────────────────────────────────────────────────────────
 
-def recommended_backend() -> str:
-    """FA3 only builds for Hopper, so it cannot be the default everywhere."""
-    try:
-        import torch
-        if torch.cuda.is_available() and torch.cuda.get_device_capability() != (9, 0):
-            return "fa2"
-    except Exception:
-        pass
-    return "fa3"
-
-
 def apply_defaults(environ: MutableMapping[str, str] | None = None) -> None:
     """Write the default of every unset setting into the environment, then validate."""
     env = os.environ if environ is None else environ
-    if not env.get("ATTENTION_BACKEND"):
-        env["ATTENTION_BACKEND"] = recommended_backend()
     # Turning a feature off also turns off what depends on it, unless set explicitly.
     if is_disabled(env.get("DRAFT_VOCAB")):
         env.setdefault("PHASE_ADAPTIVE_DRAFT", "0")
@@ -356,11 +326,8 @@ _DOC_SECTIONS = (
      "Request output limits, image-echo permissions, CPU threads and startup warmup. Host, port and session flags are listed in the [CLI reference](#command-line).",
      "设置请求输出上限、图像回传权限、CPU 线程数和启动预热。监听地址、端口及会话选项见[命令行参数](#command-line)。"),
     (HARDWARE, "hardware", "KV Cache and Compute Backends", "KV 缓存与计算后端",
-     "KV cache precision, attention backends and architecture-specific kernel switches.",
-     "选择 KV 缓存精度、注意力后端，以及特定 GPU 架构的计算内核开关。"),
-    (PARALLEL, "parallel", "Tensor Parallelism (TP2)", "双卡张量并行（TP2）",
-     "GPU count, supported pairs and two-GPU execution options. TP_RANK is set by the runtime and should not be configured manually.",
-     "设置 GPU 数量、双卡组合及并行执行选项。TP_RANK 由运行时设置，请勿手动修改。"),
+     "KV cache precision, attention backend and experimental ROCm kernel switches.",
+     "选择 KV 缓存精度、注意力后端，以及 ROCm 上的实验性计算内核开关。"),
     (DEBUG, "diagnostics", "Diagnostics and Auditing", "诊断与审计",
      "Advanced checks for post-warmup compilation, speculative decoding and vision-cache correctness.",
      "用于检查预热后编译、推测解码和视觉缓存正确性的高级诊断开关。"),

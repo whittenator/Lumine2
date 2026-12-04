@@ -7,20 +7,20 @@ Real-time inference and an OpenAI-compatible API for Lumine 2, built on Qwen3.5-
 
 <a id="deployment"></a>
 
-**Requirements:** Linux / WSL2 · Python 3.13 · CUDA 13.0 / 13.3 · NVIDIA RTX 5090 (SM120) / H100 (SM90); other GPUs are not guaranteed.
+**Requirements (ROCm fork):** Linux / WSL2 · Python 3.12 · ROCm · AMD Radeon RX 9070 XT (RDNA4, gfx1201). NVIDIA GPUs are not supported by this fork.
 
 <details>
 <summary>Deployment: local WSL2 or a separate Linux server</summary>
 
 ### Why Does Server Use a Linux Environment?
 
-Server accelerates inference with PyTorch / CUDA, FlashAttention, Triton and custom CUDA extensions. Its current installation workflow targets Linux. Upstream support guides this choice: [Triton's supported platforms](https://github.com/triton-lang/triton#compatibility) list Linux, and [FlashAttention's installation requirements](https://github.com/Dao-AILab/flash-attention#installation-and-features) specify Linux while noting that Windows compilation needs more testing. We therefore recommend a Linux environment for Server and its optimized kernels; native Windows server execution has not been validated.
+Server accelerates inference with PyTorch for ROCm (HIP), PyTorch SDPA attention, hipBLASLt FP8 GEMMs and Triton kernels. Its installation workflow targets Linux: Triton for AMD GPUs runs on Linux, so on Windows Server runs in WSL2. Native Windows server execution has not been validated.
 
 ### One Windows PC: WSL2 Recommended
 
-On an **RTX 5090 Windows laptop or desktop**, the game and Client run directly on Windows, while Server runs in WSL2. [WSL2 (Windows Subsystem for Linux)](https://learn.microsoft.com/en-us/windows/wsl/about) runs a real Linux kernel in a lightweight virtual machine. Installing a distribution such as Ubuntu gives you a Linux terminal on that same Windows PC, without another computer or switching between operating systems.
+On a **Windows PC with a Radeon RX 9070 XT**, the game and Client run directly on Windows, while Server runs in WSL2. [WSL2 (Windows Subsystem for Linux)](https://learn.microsoft.com/en-us/windows/wsl/about) runs a real Linux kernel in a lightweight virtual machine. Installing a distribution such as Ubuntu gives you a Linux terminal on that same Windows PC, without another computer or switching between operating systems.
 
-Server accesses the PC's NVIDIA GPU through [CUDA on WSL](https://docs.nvidia.com/cuda/wsl-user-guide/index.html): install the GPU driver on Windows, and the Linux CUDA Toolkit and server Python environment inside WSL2. Client uses its own Windows Python environment and connects to Server at `http://localhost:8000`.
+Server accesses the PC's AMD GPU through ROCm on WSL: install the AMD Adrenalin driver on Windows, and the ROCm WSL runtime and server Python environment inside WSL2 (see [ROCm on Radeon and Ryzen](https://rocm.docs.amd.com/projects/radeon-ryzen/en/latest/)). Client uses its own Windows Python environment and connects to Server at `http://localhost:8000`.
 
 WSL2 is recommended for compatibility with Linux inference dependencies and access to optimized GPU kernels. Actual performance still depends on the GPU, available VRAM and game workload. On one PC, the game and model share GPU resources; size the context according to the [environment and VRAM notes](docs/INSTALL.md#step-1).
 
@@ -59,7 +59,7 @@ In the local **WSL2 Ubuntu terminal**, enter the checkout’s `server/` director
 bash install.sh --model-path /path/to/model
 ```
 
-Replace the model path with your checkpoint directory, or omit `--model-path` to be prompted. The [model download link](docs/INSTALL.md#step-3) is still pending. Installer stages are **GPU and build tools → CUDA Toolkit → Python and server dependencies → verify and save**, with bilingual progress messages.
+Replace the model path with your checkpoint directory, or omit `--model-path` to be prompted. The [model download link](docs/INSTALL.md#step-3) is still pending. Installer stages are **build tools → ROCm runtime and GPU check → Python and server dependencies → verify and save**, with bilingual progress messages.
 
 Continue after `Server installation complete` appears.
 
@@ -188,7 +188,7 @@ See the full [source map](docs/ARCHITECTURE.md#source-map) and [execution stack]
 
 ## 5. Acknowledgments
 
-Thanks to [FlashInfer](https://github.com/flashinfer-ai/flashinfer) and [NVIDIA CUTLASS / CuTeDSL](https://github.com/NVIDIA/cutlass) for the SM120 FP8 TMA FMHA implementation used here. Vendored locations and attribution are included at the end of [LICENSE](LICENSE).
+Thanks to [FlashInfer](https://github.com/flashinfer-ai/flashinfer) and [NVIDIA CUTLASS / CuTeDSL](https://github.com/NVIDIA/cutlass) for the SM120 FP8 TMA FMHA implementation in the upstream project (removed from this ROCm fork). Attribution is kept at the end of [LICENSE](LICENSE).
 
 ## 6. License
 

@@ -36,10 +36,7 @@
       <p align="center"><a href="#hardware"><strong>G. KV 缓存与计算后端</strong></a></p>
     </td>
     <td width="33%" align="center">
-      <p align="center"><a href="#parallel"><strong>H. 双卡张量并行（TP2）</strong></a></p>
-    </td>
-    <td width="33%" align="center">
-      <p align="center"><a href="#diagnostics"><strong>I. 诊断与审计</strong></a></p>
+      <p align="center"><a href="#diagnostics"><strong>H. 诊断与审计</strong></a></p>
     </td>
   </tr>
 </table>
@@ -200,7 +197,7 @@ MODEL_PATH=/path/to/local/model MAX_LEN=131072 bash start.sh --port 8000
 
 ## C. 采样
 
-分别设置目标模型生成思考和动作时的温度与 top-p，可以尝试自行调节以在具体游戏中获得更好的效果；草稿提议温度见 [MTP](#mtp) 章节。
+分别设置目标模型生成思考和动作时的温度与 top-p；草稿提议温度见 [MTP](#mtp) 章节。
 
 ### 常用参数
 
@@ -257,7 +254,7 @@ MODEL_PATH=/path/to/local/model MAX_LEN=131072 bash start.sh --port 8000
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">PHASE_<wbr>TOP_<wbr>P_<wbr>IMPL</code></td>
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">str</td>
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">auto</code></td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">Top-p 计算内核，可选 auto、torch、segmented 或 bf16_<wbr>histogram。 <em>（高级）</em></td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">Top-p 计算内核，可选 auto、torch 或 bf16_<wbr>histogram。 <em>（高级）</em></td>
     </tr>
   </tbody>
 </table>
@@ -488,7 +485,7 @@ MODEL_PATH=/path/to/local/model MAX_LEN=131072 bash start.sh --port 8000
 
 ## G. KV 缓存与计算后端
 
-选择 KV 缓存精度、注意力后端，以及特定 GPU 架构的计算内核开关。
+选择 KV 缓存精度、注意力后端，以及 ROCm 上的实验性计算内核开关。
 
 ### 常用参数
 
@@ -506,13 +503,13 @@ MODEL_PATH=/path/to/local/model MAX_LEN=131072 bash start.sh --port 8000
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">KV_<wbr>CACHE_<wbr>DTYPE</code></td>
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">fp8</code> | <code style="white-space: normal; overflow-wrap: anywhere;">bf16</code></td>
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">fp8</code></td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">注意力层 KV 缓存的数据类型。fp8 使用对应架构的 FP8 布局（SM120 等 GPU 使用分页布局，SM90 使用连续布局）；bf16 在所有 GPU 上使用连续 BF16 键值缓存，精度更高、KV 显存占用加倍，并使用 FlashAttention 解码。</td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">注意力层 KV 缓存的数据类型。fp8 使用分页 FP8 布局；bf16 使用连续 BF16 键值缓存，精度更高、KV 显存占用加倍，在 ROCm 上解码更慢。</td>
     </tr>
     <tr>
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">ATTENTION_<wbr>BACKEND</code></td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">str</td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">—</td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">预填充注意力后端，可选 fa3（Hopper）或 fa2。默认在 SM90 上使用 fa3，在其他 GPU 上使用 fa2。</td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">sdpa</code> | <code style="white-space: normal; overflow-wrap: anywhere;">fa2</code></td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">sdpa</code></td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">注意力后端：sdpa（PyTorch scaled_<wbr>dot_<wbr>product_<wbr>attention）或 fa2（flash-attn 的 ROCm Triton 版本）。</td>
     </tr>
   </tbody>
 </table>
@@ -530,40 +527,40 @@ MODEL_PATH=/path/to/local/model MAX_LEN=131072 bash start.sh --port 8000
   </thead>
   <tbody>
     <tr>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">SM90_<wbr>FA3_<wbr>KV</code></td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">bool</td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">1</code></td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">在 SM90 上使用连续 FP8 KV 缓存，并通过 FA3 执行预填充。 <em>（高级）</em></td>
-    </tr>
-    <tr>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">SM90_<wbr>FP8_<wbr>NSPLIT</code></td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">int</td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">—</td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">SM90 上 FP8 解码注意力的 split-KV 分块数，默认根据 SM 数量确定。 <em>（高级）</em></td>
-    </tr>
-    <tr>
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">FUSED_<wbr>DECODE_<wbr>NSPLIT</code></td>
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">int</td>
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">32</code></td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">非 SM90 架构上，融合 T=4 解码注意力的分块数。 <em>（高级）</em></td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">融合 T=4 分页 FP8 解码注意力的分块数。 <em>（高级）</em></td>
     </tr>
     <tr>
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">UNIFIED_<wbr>DECODE_<wbr>GRAPH</code></td>
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">bool</td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">—</td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">每个推测解码步骤使用单个 CUDA 图；SM90 默认启用。 <em>（高级）</em></td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">0</code></td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">每个推测解码步骤使用单个 HIP 图（ROCm 上为实验性功能）。 <em>（高级）</em></td>
     </tr>
     <tr>
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">FUSED_<wbr>FP8_<wbr>DECODE</code></td>
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">bool</td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">—</td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">使用 FP8×FP8 解码主干，并融合 Split-K 后处理；SM90 默认启用。 <em>（高级）</em></td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">0</code></td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">使用 FP8×FP8 解码主干，并融合 Split-K 后处理（ROCm 上为实验性功能）。 <em>（高级）</em></td>
+    </tr>
+    <tr>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">DECODE_<wbr>GEMV_<wbr>F16</code></td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">bool</td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">0</code></td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">解码 GEMV 将 FP8 权重解包为 FP16 并使用 Split-K（ROCm 上为实验性功能）。 <em>（高级）</em></td>
     </tr>
     <tr>
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">VIT_<wbr>FP8_<wbr>OPT</code></td>
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">bool</td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">—</td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">使用 FP8 ViT 模块；SM90 默认启用。 <em>（高级）</em></td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">0</code></td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">使用 FP8 ViT 模块（ROCm 上为实验性功能）。 <em>（高级）</em></td>
+    </tr>
+    <tr>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">FP8_<wbr>MM_<wbr>FALLBACK</code></td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">bool</td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">0</code></td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">跳过 torch._<wbr>scaled_<wbr>mm，所有 FP8 GEMM 均以 BF16 矩阵乘法执行（用于排查 hipBLASLt 问题）。 <em>（高级）</em></td>
     </tr>
     <tr>
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">GDN_<wbr>PREFILL_<wbr>GVA</code></td>
@@ -574,81 +571,9 @@ MODEL_PATH=/path/to/local/model MAX_LEN=131072 bash start.sh --port 8000
   </tbody>
 </table>
 
-<a id="parallel"></a>
-
-## H. 双卡张量并行（TP2）
-
-设置 GPU 数量、双卡组合及并行执行选项。TP_RANK 由运行时设置，请勿手动修改。
-
-### 常用参数
-
-<table width="100%" style="display: table; width: 100%; table-layout: fixed;">
-  <thead>
-    <tr>
-      <th width="26%" align="left" scope="col">参数</th>
-      <th width="10%" align="left" scope="col">类型</th>
-      <th width="18%" align="left" scope="col">默认值</th>
-      <th width="46%" align="left" scope="col">说明</th>
-    </tr>
-  </thead>
-  <tbody>
-    <tr>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">TP_<wbr>SIZE</code></td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">int</td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">1</code></td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">使用 1 张或 2 张 GPU。</td>
-    </tr>
-    <tr>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">TP2_<wbr>ALLOW_<wbr>ANY_<wbr>PAIR</code></td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">bool</td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">0</code></td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">允许任意支持 GPU 对等访问的双卡组合（如 NVSwitch SXM5），不局限于 NVLink 桥接的 NV12 组合。</td>
-    </tr>
-  </tbody>
-</table>
-
-### 高级参数
-
-<table width="100%" style="display: table; width: 100%; table-layout: fixed;">
-  <thead>
-    <tr>
-      <th width="26%" align="left" scope="col">参数</th>
-      <th width="10%" align="left" scope="col">类型</th>
-      <th width="18%" align="left" scope="col">默认值</th>
-      <th width="46%" align="left" scope="col">说明</th>
-    </tr>
-  </thead>
-  <tbody>
-    <tr>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">TP2_<wbr>ALLOW_<wbr>PCIE_<wbr>NV12_<wbr>PAIR</code></td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">bool</td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">0</code></td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">允许拓扑报告为 NV12 的 PCIe 双卡组合。 <em>（高级）</em></td>
-    </tr>
-    <tr>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">TP2_<wbr>SHARD_<wbr>VIT</code></td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">bool</td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">0</code></td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">将 ViT 分片到两张 GPU 上运行。 <em>（高级）</em></td>
-    </tr>
-    <tr>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">TP2_<wbr>P2P_<wbr>STRICT_<wbr>FENCE</code></td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">bool</td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">0</code></td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">在 P2P all-reduce 中使用系统作用域的内存栅栏。 <em>（高级）</em></td>
-    </tr>
-    <tr>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">TP_<wbr>RANK</code></td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">int</td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">0</code></td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">由运行时为 Rank-1 工作进程设置，请勿手动设置。 <em>（高级）</em></td>
-    </tr>
-  </tbody>
-</table>
-
 <a id="diagnostics"></a>
 
-## I. 诊断与审计
+## H. 诊断与审计
 
 用于检查预热后编译、推测解码和视觉缓存正确性的高级诊断开关。
 

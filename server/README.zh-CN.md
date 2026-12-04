@@ -1,6 +1,10 @@
 <h1 align="center">Lumine2 Server</h1>
 <p align="center">Lumine 2 实时推理引擎 · SASH 上下文管理</p>
 <p align="center"><a href="README.md">English</a> · <strong>简体中文</strong></p>
+
+> [!NOTE]
+> 本仓库为 ROCm 分支（AMD Radeon RX 9070 XT）。本中文文档仍描述上游 NVIDIA 版本；ROCm 安装说明请参见英文文档 [server/docs/INSTALL.md](docs/INSTALL.md).
+
 <p align="center"><a href="../README.zh-CN.md">项目总览</a> · <a href="#quick-start">快速开始</a> · <a href="docs/INSTALL.zh-CN.md">安装指南</a> · <a href="docs/CONFIGURATION.zh-CN.md">配置附录</a> · <a href="../client/README.zh-CN.md">客户端</a></p>
 
 为基于 Qwen3.5-9B 的 Lumine 2 提供实时推理与 OpenAI 兼容接口。通过 **SASH（Sliding-And-Sawtooth Hybrid）推理**维护情节历史与近期历史，支持长时间连续游戏。

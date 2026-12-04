@@ -9,6 +9,10 @@
 
 <p align="center"><a href="README.md">English</a> · <strong>简体中文</strong></p>
 
+> [!NOTE]
+> 本仓库为 ROCm 分支（AMD Radeon RX 9070 XT）。本中文文档仍描述上游 NVIDIA 版本；ROCm 安装说明请参见英文文档 [server/docs/INSTALL.md](server/docs/INSTALL.md).
+
+
 <p align="center">
   <a href="docs/teaser.jpg"><img src="docs/teaser.jpg" width="100%" alt="Lumine 2：完整通关现代 3A 游戏的实时开放通用智能体"></a>
 </p>

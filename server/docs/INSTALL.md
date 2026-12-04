@@ -1,7 +1,9 @@
-<h1 align="center">Server Installation Guide</h1>
-<p align="center">From environment setup to a running service, in five steps.</p>
-<p align="center"><strong>English</strong> · <a href="INSTALL.zh-CN.md">简体中文</a></p>
+<h1 align="center">Server Installation Guide (ROCm)</h1>
+<p align="center">From environment setup to a running service, in five steps, on an AMD Radeon RX 9070 XT.</p>
+<p align="center"><strong>English</strong> · <a href="INSTALL.zh-CN.md">简体中文</a> (upstream NVIDIA guide)</p>
 <p align="center"><a href="../../README.md#quick-start">Quick start</a> · <a href="../README.md">Server</a> · <a href="CONFIGURATION.md">Configuration</a> · <a href="../../client/docs/INSTALL.md">Client installation</a></p>
+
+> **ROCm-only fork.** This server runs on AMD RDNA4 GPUs (gfx1200 / gfx1201) through ROCm, and has been adapted for the **Radeon RX 9070 XT**. The NVIDIA paths (Hopper FA3, Blackwell CuTe DSL prefill, two-GPU tensor parallelism) have been removed.
 
 <table align="center" width="100%" style="display: table; width: 100%; table-layout: fixed;">
   <tr>
@@ -13,21 +15,21 @@
   </tr>
 </table>
 
-> By default, the game and Client run on Windows, with Server in WSL2 on the same PC. Run these commands from `server/` in the **WSL2 Ubuntu terminal**. For a separate Linux GPU server, run them directly on that host.
+> By default, the game and Client run on Windows, with Server in WSL2 on the same PC. Run these commands from `server/` in the **WSL2 Ubuntu terminal**.
 
 <a id="script-install"></a>
 
 <details>
 <summary>Quick installation: use the script (recommended)</summary>
 
-Set up WSL2 and the NVIDIA driver ([step 1](#step-1)) and download the complete checkpoint ([step 3](#step-3)), then run from `server/` in WSL2:
+Set up WSL2, the AMD Adrenalin driver and ROCm for WSL ([step 1](#step-1)) and download the complete checkpoint ([step 3](#step-3)), then run from `server/` in WSL2:
 
 ```bash
 bash install.sh --model-path /path/to/model
 bash start.sh --idle-reset-secs 3600
 ```
 
-`install.sh` installs the environment and `start.sh` starts Server; continue to [step 5](#step-5) to verify it. See [step 2 notes](#installer-notes) for installer options and [step 4 notes](#launch-notes) for checkpoint changes, memory issues and logs. For a manual installation, follow all five steps below.
+`install.sh` installs the environment and `start.sh` starts Server; continue to [step 5](#step-5) to verify it. See [step 2 notes](#installer-notes) for installer options and [step 4 notes](#launch-notes) for checkpoint changes, memory issues and logs.
 
 </details>
 
@@ -37,51 +39,43 @@ bash start.sh --idle-reset-secs 3600
 
 | Item | Requirement |
 |---|---|
-| OS | Linux `x86_64`; the default same-PC setup uses WSL2 |
-| Python | 3.13 |
-| CUDA Toolkit | 13.0 / 13.3, including `nvcc` |
-| Build tools | C++ compiler and Python headers |
-| GPU | NVIDIA RTX 5090 (Blackwell SM120) / H100 (Hopper SM90); only these two have been adapted and tested, other GPUs are not guaranteed |
-| VRAM | At least 16 GB recommended for the default 128K context; prefer 24 GB |
+| OS | Linux `x86_64`; the default same-PC setup uses WSL2 (Ubuntu 24.04) on Windows 11 |
+| GPU | AMD Radeon RX 9070 XT (RDNA4, `gfx1201`); other RDNA4 cards (`gfx1200`) may work but are untested |
+| Driver | A recent AMD Software: Adrenalin Edition driver on Windows with WSL support |
+| ROCm | ROCm for WSL installed inside WSL2 (`/opt/rocm`, with `rocminfo`) |
+| Python | 3.12 (installed by `install.sh`) |
+| Build tools | C compiler (Triton builds a small launcher per kernel) |
+| VRAM | 16 GB on the RX 9070 XT, shared with the game; see the memory notes below |
 
 ```bash
 uname -sm
-python3.13 --version
-nvcc --version
-nvidia-smi
+cat /opt/rocm/.info/version
+rocminfo | grep -E 'Marketing Name|gfx'
 ```
 
 > **Completion check**
 >
-> The platform and versions meet the requirements, and `nvidia-smi` shows the target GPU.
+> `rocminfo` lists `gfx1201` and `AMD Radeon RX 9070 XT`.
 
 <details>
-<summary>Notes: same-PC setup, hardware and memory</summary>
+<summary>Notes: ROCm on WSL2, hardware and memory</summary>
 
-**Prepare the same-PC environment**
+**ROCm on WSL2**
 
-If WSL2 is not installed, run the following in an administrator Windows PowerShell terminal, restart when prompted, and finish initializing the Linux distribution:
+Follow AMD's [ROCm on Radeon and Ryzen](https://rocm.docs.amd.com/projects/radeon-ryzen/en/latest/) WSL installation guide: install the Adrenalin driver on Windows, then install the ROCm WSL runtime inside Ubuntu (`amdgpu-install -y --usecase=wsl,rocm --no-dkms`). Do not install a Linux `amdgpu` kernel driver inside WSL2: ROCm reaches the GPU through the Windows driver (`/dev/dxg`). Check the [WSL support matrix](https://rocm.docs.amd.com/projects/radeon-ryzen/en/latest/docs/compatibility/compatibilityrad/wsl/wsl_compatibility.html) for the ROCm and PyTorch versions AMD supports for your card.
 
-```powershell
-wsl --install -d Ubuntu-24.04
-wsl --update
-wsl --list --verbose
-```
-
-Confirm that the distribution version is `2`. Follow the [NVIDIA CUDA on WSL guide](https://docs.nvidia.com/cuda/wsl-user-guide/index.html#getting-started-with-cuda-on-wsl): install a WSL-capable NVIDIA driver on Windows and the required CUDA Toolkit from the table above inside WSL2. Do not install a Linux GPU driver inside WSL2. Then run this step's environment checks.
-
-Use Windows Python for Client, and create Server's Python environment and `.venv` inside WSL2. Use project and model paths accessible from the current environment; keep the two virtual environments separate. Validate kernels and serving on the target machine in steps 2 and 5.
+The PyTorch ROCm wheels bundle their own HSA runtime, which cannot reach the GPU through `/dev/dxg`. As AMD's guide describes, `install.sh` removes `torch/lib/libhsa-runtime64.so*` on WSL2 so that the ROCm WSL runtime is used (set `KEEP_TORCH_HSA=1` to skip this).
 
 **Share resources with the game**
 
-On one PC, the game and inference share the GPU, VRAM and system resources. The figures below cover the server only, excluding the game and desktop. Size the workload for the actual available VRAM on an RTX 5090 desktop or laptop; reduce `MAX_LEN` through [model and capacity settings](CONFIGURATION.md#model) when more room is needed for the game. Check resource headroom during both server warmup and gameplay.
+The game and inference share the GPU and its 16 GB of VRAM. The model weights (FP8) take most of the server's memory; the KV cache grows with `MAX_LEN`. Start with `MAX_LEN=65536` (or lower) when a game is running, and lower in-game texture settings if the game runs out of memory. Check `/health` and the game's VRAM use during warmup and play.
 
-**Backends and server memory**
+**Backends**
 
-- **Blackwell SM120**: Uses native CuTeDSL FP8 TMA paged split-KV prefill through `nvidia-cutlass-dsl`.
-- **Hopper SM90**: Uses `ATTENTION_BACKEND=fa3`, with `flash_attn_3` installed separately. Other GPUs use FlashAttention-2 (`ATTENTION_BACKEND=fa2`).
-- **Memory breakdown**: Steady-state peak VRAM at full 128K context is approximately **13.6 GB**, including FP8 weights, paged FP8 KV pools and CUDA graphs. One-time weight quantization at startup needs additional room, hence the recommendation of at least 16 GB, preferably 24 GB.
-- **BF16 KV cache**: `KV_CACHE_DTYPE=bf16` doubles KV cache memory; total peak VRAM at 128K is approximately **16.1 GB**.
+- **Attention**: PyTorch `scaled_dot_product_attention` (`ATTENTION_BACKEND=sdpa`, default). `ATTENTION_BACKEND=fa2` uses the ROCm Triton build of flash-attn if you install it.
+- **FP8 GEMMs**: `torch._scaled_mm` through hipBLASLt. Each scaling mode is checked once at startup; a mode that hipBLASLt does not support on this GPU falls back to a BF16 matmul (correct, slower). `python -m sash.check_install --smoke` reports the path in `fp8_mm`.
+- **KV cache**: paged FP8 (`e4m3fn`, the OCP format RDNA4 supports natively) with Triton decode kernels. `KV_CACHE_DTYPE=bf16` doubles KV memory.
+- **Kernels**: Triton (`pytorch-triton-rocm`). Block sizes were tuned on NVIDIA GPUs and are being retuned for RDNA4.
 
 Related settings are in [appendix G: KV cache and compute backends](CONFIGURATION.md#hardware).
 
@@ -95,17 +89,13 @@ Related settings are in [appendix G: KV cache and compute backends](CONFIGURATIO
 
 **Project and model paths**
 
-Choose your own locations for source, models and the WSL distribution. Windows and WSL use different path formats; run `wslpath 'absolute Windows path'` in Ubuntu to obtain the corresponding Linux path. Replace example paths in installation and startup commands with your actual locations.
+Windows and WSL use different path formats; run `wslpath 'absolute Windows path'` in Ubuntu to obtain the corresponding Linux path. Keep the server's `.venv` and caches on the WSL filesystem when possible: files under `/mnt/c/...` are much slower to read from WSL2.
 
 **Environments and caches**
 
-Both installers keep downloaded Python runtimes, uv / pip caches and installation temporary files in their own `.install-cache/`, with virtual environments in `.venv/`. The server startup script also defaults Hugging Face, Triton, CUDA and PyTorch extension caches to `server/.install-cache/`; environment variables can override these paths. CUDA Toolkit and apt packages use standard Linux directories stored in the WSL distribution's virtual disk.
-
-Existing Python environments are reused, not relocated. After moving a project, rerun the installers to create environments instead of moving virtual environments directly.
+The installer keeps downloaded Python runtimes, uv / pip caches and temporary files in `server/.install-cache/`, with the virtual environment in `server/.venv/`. The startup script also defaults Hugging Face, Triton and MIOpen caches to `server/.install-cache/`; environment variables can override these paths.
 
 **Custom WSL storage (optional)**
-
-For a fresh installation, append `--location "<destination>"` to `wsl --install -d Ubuntu-24.04`, replacing the placeholder with your Windows directory; see the [official WSL commands](https://learn.microsoft.com/en-us/windows/wsl/basic-commands#install). If unavailable, run `wsl --update` and check `wsl --help`.
 
 To move an existing distribution, save your work and exit WSL programs, then run in Windows PowerShell with an unused destination:
 
@@ -115,51 +105,29 @@ wsl --shutdown
 wsl --manage Ubuntu-24.04 --move "<destination>"
 ```
 
-Replace the distribution name if needed. See the [official command help](https://github.com/microsoft/WSL/blob/master/localization/strings/en-US/Resources.resw) for `--manage --move`; do not unregister the distribution as a substitute for moving it.
-
-**WSL swap file (optional)**
-
-The swap location is separate; neither `--location` nor moving a distribution changes it automatically. Run `notepad "$env:USERPROFILE\.wslconfig"` in Windows PowerShell. Preserve existing settings and set `swapFile` in the `[wsl2]` section to the destination file's absolute Windows path, escaping backslashes as double backslashes. Create its parent directory first.
-
-Save your work and exit WSL programs, then run `wsl --shutdown`; the change takes effect at the next startup. It applies to all WSL2 distributions; see [Microsoft's configuration reference](https://learn.microsoft.com/en-us/windows/wsl/wsl-config) for the full format. Windows components, drivers and this configuration file still use system-defined locations.
-
 </details>
 
 <a id="step-2"></a>
 
 ## 2. Install Dependencies
 
-Create a Python environment, then install PyTorch and the project dependencies. Hopper users also need the FA3 installation below.
-
 **Create the environment**
 
 ```bash
-python3.13 -m venv .venv
+python3.12 -m venv .venv
 source .venv/bin/activate
-python -m pip install --upgrade pip setuptools wheel packaging ninja
+python -m pip install --upgrade pip setuptools wheel packaging
 ```
 
-**Install PyTorch and project dependencies**
+**Install PyTorch for ROCm and the project dependencies**
 
-Use the CUDA 13.0 PyTorch packages, matching [pyproject.toml](../pyproject.toml) ([official installation instructions](https://pytorch.org/get-started/previous-versions/#v2120)).
-
-```bash
-python -m pip install torch==2.12.0 torchvision==0.27.0 \
-  --index-url https://download.pytorch.org/whl/cu130
-python -m pip install --no-build-isolation -e .
-```
-
-`--no-build-isolation` builds CUDA extensions against the installed PyTorch. Keep using this environment for the following steps.
-
-**Hopper SM90: install FlashAttention-3**
-
-Blackwell users can continue to the installation check below.
-
-Install FA3 from the [Hopper implementation in FlashAttention v2.8.3](https://github.com/Dao-AILab/flash-attention/tree/v2.8.3#flashattention-3-beta-release), which provides the `flash_attn_interface` API used by this project. Git is required; compilation can take time.
+Use the PyTorch ROCm index that matches your ROCm version (for example `rocm7.1` for ROCm 7.1). The ROCm torch wheel brings `pytorch-triton-rocm`; do not also install the NVIDIA `triton` wheel, which provides the same module.
 
 ```bash
-python -m pip install --no-build-isolation \
-  "git+https://github.com/Dao-AILab/flash-attention.git@v2.8.3#subdirectory=hopper"
+python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/rocm7.1
+python -m pip install -e .
+# WSL2 only: use the ROCm WSL runtime instead of the HSA runtime bundled in the wheel.
+rm -f "$(python -c 'import torch, pathlib; print(pathlib.Path(torch.__file__).parent / "lib")')"/libhsa-runtime64.so*
 ```
 
 **Check the installation**
@@ -172,46 +140,36 @@ python -m sash.check_install --smoke
 
 > **Completion check**
 >
-> The command exits successfully and its output includes `"gpu_smoke": "passed"`.
+> The command exits successfully and its output includes `"gfx": "gfx1201"` and `"gpu_smoke": "passed"`.
 
 <a id="installer-notes"></a>
 
 <details>
 <summary>Notes: installer options and behavior</summary>
 
-The script checks the NVIDIA GPU, installs build tools and a missing CUDA Toolkit 13.0 on Ubuntu 22.04 / 24.04 `x86_64`, creates a Python 3.13 environment, installs pinned dependencies and checks GPU kernels. Hopper also gets FA3. Other Linux distributions need a C++ compiler, Git, curl and CUDA Toolkit 13.0 / 13.3 installed beforehand. Install the GPU driver first; WSL2 uses the Windows driver. System package installation requires `sudo` privileges.
+The script checks the ROCm runtime and that `rocminfo` reports an RDNA4 GPU, installs build tools on Ubuntu 22.04 / 24.04 `x86_64`, creates a Python 3.12 environment, installs PyTorch for ROCm and the pinned dependencies, and runs the GPU smoke test. It does not install ROCm itself. System package installation requires `sudo` privileges.
 
-Download the complete checkpoint first. Without `--model-path`, the installer uses a saved path or asks interactively. Model and CUDA paths are saved locally in `.install-cache/launch.env`, excluded from version control. The installer exits when setup is complete. Start Server separately with `bash start.sh --idle-reset-secs 3600`.
+| Variable | Effect |
+|---|---|
+| `ROCM_PATH` | ROCm installation (default `/opt/rocm`) |
+| `TORCH_INDEX_URL` | PyTorch wheel index (default `https://download.pytorch.org/whl/rocm<major.minor>` from `/opt/rocm/.info/version`) |
+| `TORCH_VERSION` | Pin a torch version |
+| `PYTHON_VERSION` | Python for `server/.venv` (default `3.12`) |
+| `KEEP_TORCH_HSA=1` | On WSL2, keep the HSA runtime bundled in the torch wheel |
 
-Select an existing CUDA Toolkit with `CUDA_HOME=/usr/local/cuda-13.3 bash install.sh`. An incompatible environment or dependency failure stops the installer immediately. Fix the issue and rerun; existing environments are not deleted.
-
-Bootstrap references: [uv installation](https://docs.astral.sh/uv/getting-started/installation/) and [NVIDIA CUDA installation](https://docs.nvidia.com/cuda/cuda-installation-guide-linux/).
+Model and ROCm paths are saved in `.install-cache/launch.env`, excluded from version control. A failed step stops the installer; fix the issue and rerun. Existing environments are not deleted.
 
 </details>
 
 <details>
-<summary>Notes: dependencies, backends and check coverage</summary>
+<summary>Notes: GPU checks</summary>
 
-**Dependencies**
+`--smoke` requires the GPU but does not load model weights. It reports which path each FP8 GEMM mode takes (`fp8_mm`), checks SDPA attention against a float32 reference, appends to and decodes from the paged FP8 KV cache with the Triton kernels (and compares the result to a reference), runs the causal convolution, and captures and replays a HIP graph.
 
-`--no-build-isolation` lets `flash-attn` and `causal-conv1d` compile against the installed PyTorch. The pinned dependencies also include `flash-linear-attention`, `triton`, and the SM120 CuTeDSL stack: `nvidia-cutlass-dsl`, `apache-tvm-ffi` and `cuda-bindings`.
-
-**Backend selection**
-
-`sash/config.py` defaults to `ATTENTION_BACKEND=fa3` on Hopper SM90 and `ATTENTION_BACKEND=fa2` on SM120 and other GPUs. `sash/kernels/attention_backend.py` never silently falls back when a backend is unavailable; install Hopper's `flash_attn_3` separately with the command above.
-
-See [appendix G](CONFIGURATION.md#hardware) for backend and kernel switches.
-
-**GPU checks**
-
-`--smoke` requires a GPU but does not load model weights. On SM120, it exercises `sm120_fmha_fp8_paged_prefill` in `sash/kernels/sm120_fmha.py`, plus `paged_kv.merge_split_kv` and `paged_kv.fused_decode_attn_fp8_paged`. On other GPUs, the `sm120_fmha` checks are skipped.
-
-**Import-only check**
-
-In a build environment without a GPU, use `--imports-only` to check dependency imports. This does not replace the GPU smoke test. Explicitly select an installed backend (`fa2` or `fa3`):
+In a build environment without a GPU, use `--imports-only` to check dependency imports:
 
 ```bash
-ATTENTION_BACKEND=fa2 python -m sash.check_install --imports-only
+python -m sash.check_install --imports-only
 ```
 
 </details>
@@ -289,12 +247,12 @@ Startup checks dependencies, loads the model and runs warmup. Warmup still needs
 
 For later sessions, run `bash start.sh --idle-reset-secs 3600` in this directory. Stop and restart any running service after changing checkpoints. Rerun the installer to save a different checkpoint, or temporarily override it with `MODEL_PATH=/new/path bash start.sh`; an explicit `MODEL_REPO` still supports checkpoint downloads.
 
-The game and model share VRAM on one PC. If startup runs out of memory, try `MAX_LEN=32768 bash start.sh --idle-reset-secs 3600`, then run Client with Python on Windows to connect to that service. Server output appears in the current terminal; when launched from `client/`, Client saves logs in `client/execution_data/`.
+The game and model share the RX 9070 XT's 16 GB on one PC. Start with `MAX_LEN=65536 bash start.sh --idle-reset-secs 3600`; if startup or the game runs out of memory, try `MAX_LEN=32768`, then run Client with Python on Windows to connect to that service. Server output appears in the current terminal; when launched from `client/`, Client saves logs in `client/execution_data/`.
 
 </details>
 
 <details>
-<summary>Notes: operating modes and two-GPU startup</summary>
+<summary>Notes: operating modes and direct startup</summary>
 
 **Python interpreter**
 
@@ -338,16 +296,7 @@ After checking dependencies and preparing the local model, you can also run the 
 MODEL_PATH=/path/to/local/model python -m sash.server --port 8000
 ```
 
-**Two-GPU startup**
-
-Set `TP_SIZE=2` for tensor parallelism across two Hopper GPUs connected by NVLink; also set `TP2_ALLOW_ANY_PAIR=1` on SXM5 NVSwitch:
-
-```bash
-CUDA_VISIBLE_DEVICES=0,1 TP_SIZE=2 MODEL_PATH=/path/to/local/model \
-  python -m sash.server --port 8000
-```
-
-Look up [context and reasoning history](CONFIGURATION.md#context), [sampling](CONFIGURATION.md#sampling), [tensor parallelism](CONFIGURATION.md#parallel) or [command-line flags](CONFIGURATION.md#command-line) in the appendix.
+Look up [context and reasoning history](CONFIGURATION.md#context), [sampling](CONFIGURATION.md#sampling) or [command-line flags](CONFIGURATION.md#command-line) in the appendix.
 
 </details>
 
@@ -409,8 +358,9 @@ MODEL_PATH=/path/to/local/model MAX_LEN=131072 \
 
 | Step | Problem | What to check |
 |:---:|---|---|
-| [02](#step-2) | missing `nvcc` or a build failure | Check that CUDA Toolkit, `nvcc`, a C++ compiler and Python headers are installed and available |
-| [02](#step-2) | missing `flash_attn_interface` | Complete the Hopper FA3 installation above, using the same Python environment |
-| [02](#step-2) | no visible CUDA GPU | Check `nvidia-smi`, the CUDA build of PyTorch, and whether `CUDA_VISIBLE_DEVICES` hides the GPU |
-| [04](#step-4) | out of GPU memory | Free GPU memory first; try `MAX_LEN=32768 bash start.sh --port 8000` to reduce context capacity |
+| [01](#step-1) | `rocminfo` fails or lists no GPU | Update the Adrenalin driver on Windows, reinstall the ROCm WSL runtime, then run `wsl --shutdown` and reopen Ubuntu |
+| [02](#step-2) | `torch.cuda.is_available()` is `False` | Check that torch is a ROCm build (`torch.version.hip`), that `libhsa-runtime64.so*` was removed from `torch/lib` on WSL2, and that `HIP_VISIBLE_DEVICES` does not hide the GPU |
+| [02](#step-2) | Triton errors such as `out of resource: shared memory` | A kernel's block sizes do not fit RDNA4's 64 KB of LDS; report the kernel name from the traceback |
+| [02](#step-2) | `fp8_mm` reports `fallback` | hipBLASLt lacks that FP8 scaling mode for this GPU in your ROCm version; Server still runs, more slowly. A newer ROCm / PyTorch may add it |
+| [04](#step-4) | out of GPU memory | Free GPU memory and close the game first; try `MAX_LEN=32768 bash start.sh --port 8000` to reduce context capacity |
 | [05](#step-5) | connection failure | Check that step 4 reached the listening message, the server is still running and the port matches |

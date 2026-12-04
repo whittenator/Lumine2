@@ -1,4 +1,4 @@
-"""Unit and kernel-parity tests for R3 paged-HND KV, FP8 decode, and SM120 split-KV."""
+"""Unit and kernel-parity tests for R3 paged-HND KV and FP8 decode."""
 from pathlib import Path
 import sys
 from types import SimpleNamespace
@@ -12,16 +12,6 @@ import torch
 
 def _has_cuda():
     return torch.cuda.is_available()
-
-
-def _has_sm120_fmha():
-    if not _has_cuda() or torch.cuda.get_device_capability() != (12, 0):
-        return False
-    try:
-        from sash.kernels import sm120_fmha
-        return sm120_fmha.is_available()
-    except ImportError:
-        return False
 
 
 def _raw_bits(t: torch.Tensor) -> torch.Tensor:
@@ -44,7 +34,7 @@ class PagedKVKernelTests(unittest.TestCase):
         with self.assertRaises(AssertionError):
             pkv.num_pages(pkv.PAGE_SIZE + 1)
 
-    @unittest.skipUnless(_has_cuda(), "CUDA required")
+    @unittest.skipUnless(_has_cuda(), "ROCm GPU required")
     def test_paged_append_gather_scatter_match_contiguous(self):
         from sash.kernels import paged_kv as pkv
 
@@ -69,7 +59,7 @@ class PagedKVKernelTests(unittest.TestCase):
                 gathered_all = pkv.paged_gather_tokens(pool, 0, max_len)
                 self.assertTrue(torch.equal(_raw_bits(gathered_all), _raw_bits(ref)))
 
-    @unittest.skipUnless(_has_cuda(), "CUDA required")
+    @unittest.skipUnless(_has_cuda(), "ROCm GPU required")
     def test_paged_append_cuda_graph_safe(self):
         from sash.kernels import paged_kv as pkv
 
@@ -105,7 +95,7 @@ class PagedKVKernelTests(unittest.TestCase):
             kc[0, offset:new_seq].copy_(shifted)
             vc[0, offset:new_seq].copy_(vc[0, offset + drop:seq].clone())
 
-    @unittest.skipUnless(_has_cuda(), "CUDA required")
+    @unittest.skipUnless(_has_cuda(), "ROCm GPU required")
     def test_paged_slide_bit_exact_against_reference(self):
         from sash.kernels import paged_kv as pkv
 
@@ -140,7 +130,7 @@ class PagedKVKernelTests(unittest.TestCase):
                     self.assertTrue(torch.equal(_raw_bits(pkv.paged_gather_tokens(kp, 0, new_seq)), _raw_bits(kc[:, :new_seq])))
                     self.assertTrue(torch.equal(_raw_bits(pkv.paged_gather_tokens(vp, 0, new_seq)), _raw_bits(vc[:, :new_seq])))
 
-    @unittest.skipUnless(_has_cuda(), "CUDA required")
+    @unittest.skipUnless(_has_cuda(), "ROCm GPU required")
     def test_paged_slide_all_bit_exact_against_reference(self):
         from sash.kernels import paged_kv as pkv
 
@@ -187,7 +177,7 @@ class PagedKVKernelTests(unittest.TestCase):
                         self.assertTrue(torch.equal(_raw_bits(pkv.paged_gather_tokens(kp, 0, new_seq)), _raw_bits(kc[:, :new_seq])))
                         self.assertTrue(torch.equal(_raw_bits(pkv.paged_gather_tokens(vp, 0, new_seq)), _raw_bits(vc[:, :new_seq])))
 
-    @unittest.skipUnless(_has_cuda(), "CUDA required")
+    @unittest.skipUnless(_has_cuda(), "ROCm GPU required")
     def test_inplace_rope_stress_200_iterations_bit_exact(self):
         """Deterministic 200-iteration race test for in-place RoPE across paged BF16/FP8 and SM90 FP8."""
         from sash.kernels import paged_kv as pkv
@@ -252,70 +242,7 @@ class PagedKVKernelTests(unittest.TestCase):
                     self.assertEqual((got_k.float() - ref_k[:, :seq].float()).abs().max().item(), 0.0)
                     self.assertTrue(torch.equal(_raw_bits(got_k), _raw_bits(ref_k[:, :seq])))
 
-        # Also stress SM90 contiguous K_HM in-place M-RoPE spin-back (drop=0) & slide+rotate (drop>0).
-        if torch.cuda.get_device_capability(dev) >= (8, 9):
-            from sash.kernels.sm90_fp8_kv import sm90_contig_slide_all_fp8_vt
-
-            with self.subTest(kernel="sm90_contig_slide_all_fp8_vt", dtype=torch.float8_e4m3fn, drop=0):
-                torch.manual_seed(31)
-                init_ks = [
-                    (torch.randn(1, kvh, max_len, dim, device=dev, dtype=torch.bfloat16) * 0.5).to(torch.float8_e4m3fn)
-                    for _ in range(n_layers)
-                ]
-                ref_ks = [_ref_inplace_rotate(k, torch.float8_e4m3fn) for k in init_ks]
-                live_kv = {
-                    layer: [
-                        torch.empty_like(init_ks[layer]),
-                        torch.zeros(1, kvh, dim, max_len, device=dev, dtype=torch.float8_e4m3fn),
-                    ]
-                    for layer in range(n_layers)
-                }
-                sm90_ex = SimpleNamespace(kv=live_kv, _spinback_factors=lambda rc: (cos_c, sin_c))
-                for it in range(200):
-                    for layer, k0 in enumerate(init_ks):
-                        live_kv[layer][0].copy_(k0)
-                    sm90_contig_slide_all_fp8_vt(sm90_ex, offset, seq, 0, rope_count)
-                    for layer, ref_k in enumerate(ref_ks):
-                        got_k = live_kv[layer][0]
-                        max_err = (got_k.float() - ref_k.float()).abs().max().item()
-                        self.assertEqual(max_err, 0.0, f"iter={it} layer={layer} max_abs_err={max_err}")
-                        self.assertTrue(
-                            torch.equal(_raw_bits(got_k), _raw_bits(ref_k)),
-                            f"Bitwise mismatch on sm90_contig_slide_all_fp8_vt iter={it} layer={layer}",
-                        )
-
-            with self.subTest(kernel="sm90_contig_slide_all_fp8_vt", dtype=torch.float8_e4m3fn, drop=177):
-                torch.manual_seed(32)
-                drop = 177
-                new_seq = seq - drop
-                init_ks = [
-                    (torch.randn(1, kvh, max_len, dim, device=dev, dtype=torch.bfloat16) * 0.5).to(torch.float8_e4m3fn)
-                    for _ in range(n_layers)
-                ]
-                init_vs = [
-                    (torch.randn(1, kvh, dim, max_len, device=dev, dtype=torch.bfloat16) * 0.5).to(torch.float8_e4m3fn)
-                    for _ in range(n_layers)
-                ]
-                ref_ks, ref_vs = [], []
-                for k0, v0 in zip(init_ks, init_vs):
-                    rk = k0.clone()
-                    shifted = rk[:, :, offset + drop : seq, :].clone()
-                    k_sl = shifted[..., :64].to(torch.bfloat16)
-                    k_rot = torch.cat([-k_sl[..., 32:], k_sl[..., :32]], dim=-1)
-                    shifted[..., :64] = ((k_sl * cos_c).float() - (k_rot * sin_c).float()).to(torch.float8_e4m3fn)
-                    rk[:, :, offset:new_seq, :] = shifted
-                    rv = v0.clone()
-                    rv[:, :, :, offset:new_seq] = rv[:, :, :, offset + drop : seq].clone()
-                    ref_ks.append(rk)
-                    ref_vs.append(rv)
-                live_kv = {layer: [k0.clone(), v0.clone()] for layer, (k0, v0) in enumerate(zip(init_ks, init_vs))}
-                sm90_ex = SimpleNamespace(kv=live_kv, _spinback_factors=lambda rc: (cos_c, sin_c))
-                sm90_contig_slide_all_fp8_vt(sm90_ex, offset, seq, drop, rope_count)
-                for layer, (rk, rv) in enumerate(zip(ref_ks, ref_vs)):
-                    self.assertTrue(torch.equal(_raw_bits(live_kv[layer][0][:, :, :new_seq, :]), _raw_bits(rk[:, :, :new_seq, :])))
-                    self.assertTrue(torch.equal(_raw_bits(live_kv[layer][1][:, :, :, :new_seq]), _raw_bits(rv[:, :, :, :new_seq])))
-
-    @unittest.skipUnless(_has_cuda(), "CUDA required")
+    @unittest.skipUnless(_has_cuda(), "ROCm GPU required")
     def test_fused_decode_attn_fp8_paged_bit_exact(self):
         from sash.kernels import paged_kv as pkv
         from sash.kernels.kernels import fused_decode_attn
@@ -348,75 +275,6 @@ class PagedKVKernelTests(unittest.TestCase):
                     ulp_diff = (got.view(torch.int16).to(torch.int32) - ref.view(torch.int16).to(torch.int32)).abs().max().item()
                     self.assertLessEqual(ulp_diff, 1)
                     torch.testing.assert_close(got, ref, rtol=1e-3, atol=1e-5)
-
-    @unittest.skipUnless(_has_sm120_fmha(), "Vendored SM120 FMHA + CuTe DSL required")
-    def test_sm120_paged_prefill_and_split_kv_parity(self):
-        from sash.kernels import paged_kv as pkv
-        from sash.kernels import sm120_fmha
-
-        torch.manual_seed(5)
-        dev = torch.device("cuda")
-        hq, hkv, dim = 16, 4, 256
-        scale = dim ** -0.5
-        sm_count = torch.cuda.get_device_properties(dev).multi_processor_count
-
-        for t_len, kv_start in ((128, 384), (260, 2048)):
-            with self.subTest(t=t_len, kv_start=kv_start):
-                end = kv_start + t_len
-                max_len = ((end + pkv.PAGE_SIZE - 1) // pkv.PAGE_SIZE + 1) * pkv.PAGE_SIZE
-                q = (torch.randn(t_len, hq, dim, device=dev, dtype=torch.bfloat16) * 0.5).to(torch.float8_e4m3fn)
-                k = (torch.randn(end, hkv, dim, device=dev, dtype=torch.bfloat16) * 0.5).to(torch.float8_e4m3fn)
-                v = (torch.randn(end, hkv, dim, device=dev, dtype=torch.bfloat16) * 0.5).to(torch.float8_e4m3fn)
-                kp = pkv.alloc_paged_pool(max_len, hkv, dim, torch.float8_e4m3fn, dev)
-                vp = pkv.alloc_paged_pool(max_len, hkv, dim, torch.float8_e4m3fn, dev)
-                pkv.paged_append(kp, torch.tensor(0, device=dev, dtype=torch.int32), k)
-                pkv.paged_append(vp, torch.tensor(0, device=dev, dtype=torch.int32), v)
-
-                bt = torch.arange(pkv.num_pages(max_len), device=dev, dtype=torch.int32).unsqueeze(0)
-                cu_q = torch.tensor([0, t_len], device=dev, dtype=torch.int32)
-                seqlens = torch.tensor([end], device=dev, dtype=torch.int32)
-
-                bounds = sm120_fmha._paged_kv_split_bounds(
-                    [t_len], [end], hq, True, pkv.PAGE_SIZE, sm_count,
-                    0, 1 << 30, sm120_fmha._gqa_pack_size(hq, hkv, 128),
-                )
-                self.assertIsNotNone(bounds)
-                ranges = torch.tensor(
-                    [[bounds[0][c], bounds[0][c + 1]] for c in range(len(bounds[0]) - 1)],
-                    dtype=torch.int32, device=dev,
-                )
-                nc = ranges.shape[0]
-                o_sp = torch.empty(t_len * nc, hq, dim, device=dev, dtype=torch.bfloat16)
-                lse = torch.empty(t_len * nc, hq, device=dev, dtype=torch.float32)
-                sm120_fmha.sm120_fmha_fp8_paged_prefill(
-                    q, kp, vp, o_sp, block_tables=bt, seqlens_kv=seqlens,
-                    cu_seqlens_q=cu_q, is_causal=True, sm_scale=scale, max_seqlen_q=t_len,
-                    kv_tile_ranges=ranges, lse=lse,
-                )
-                ov = o_sp.view(t_len, nc, hq, dim).float()
-                lv = lse.view(t_len, nc, hq)
-                w = torch.exp2(lv - lv.amax(1, keepdim=True))
-                w = torch.where(torch.isfinite(w), w, torch.zeros_like(w))
-                o_split = (
-                    (ov * w.unsqueeze(-1)).sum(1) / w.sum(1).clamp_min(1e-30).unsqueeze(-1)
-                ).to(torch.bfloat16)
-                o_merged = pkv.merge_split_kv(o_sp, lse, t_len, nc)[0]
-                self.assertLess((o_merged.float() - o_split.float()).abs().max().item(), 1e-3)
-
-                mask = torch.arange(end, device=dev)[None, :] <= (
-                    kv_start + torch.arange(t_len, device=dev)[:, None]
-                )
-                ref = torch.nn.functional.scaled_dot_product_attention(
-                    q.transpose(0, 1).unsqueeze(0).float(),
-                    k.transpose(0, 1).unsqueeze(0).float(),
-                    v.transpose(0, 1).unsqueeze(0).float(),
-                    attn_mask=mask,
-                    scale=scale,
-                    enable_gqa=True,
-                )[0].transpose(0, 1)
-                diff = (o_merged.float() - ref).abs()
-                self.assertLess(diff.max().item(), 0.05)
-                self.assertLess(diff.mean().item(), 1e-3)
 
 
 if __name__ == "__main__":

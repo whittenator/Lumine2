@@ -28,36 +28,42 @@ class LaunchScriptTests(unittest.TestCase):
         self.bin = self.root / 'bin'
         self.bin.mkdir()
         self.executable(self.bin / 'uname', '#!/bin/sh\ncase "$1" in -s) echo Linux;; -m) echo x86_64;; esac\n')
-        self.executable(self.bin / 'nvidia-smi', '#!/bin/sh\nexit "${FAIL_GPU:-0}"\n')
-        for name in ('apt-get', 'dpkg', 'c++', 'git'):
+        for name in ('apt-get', 'dpkg', 'cc', 'git'):
             self.executable(self.bin / name, '#!/bin/sh\nexit 0\n')
         self.executable(self.bin / 'sudo', '#!/bin/sh\nexec "$@"\n')
         self.executable(self.bin / 'curl', '#!/bin/sh\necho "Unexpected network access" >&2\nexit 99\n')
-        self.cuda = self.root / 'cuda space'
-        (self.cuda / 'bin').mkdir(parents=True)
-        self.executable(self.cuda / 'bin/nvcc', '#!/bin/sh\necho "Cuda compilation tools, release 13.0, V13.0"\n')
+        self.rocm = self.root / 'rocm space'
+        (self.rocm / 'bin').mkdir(parents=True)
+        (self.rocm / '.info').mkdir()
+        (self.rocm / '.info/version').write_text('7.1.0-20\n')
+        self.executable(self.rocm / 'bin/rocminfo', '#!/bin/sh\n'
+                        '[ "${FAIL_GPU:-0}" = 0 ] || exit 1\n'
+                        'echo "  Name:                    gfx1201"\n'
+                        'echo "  Marketing Name:          AMD Radeon RX 9070 XT"\n')
         python = self.server / '.venv/bin/python'
         python.parent.mkdir(parents=True)
         self.executable(python, f'#!{sys.executable}\n' + '''import json, os, sys
 with open(os.environ['CALL_LOG'], 'a') as f:
     f.write(json.dumps({'args': sys.argv[1:], 'model': os.getenv('MODEL_PATH'),
-                        'cuda': os.getenv('CUDA_HOME'), 'cwd': os.getcwd(),
+                        'rocm': os.getenv('ROCM_PATH'), 'cwd': os.getcwd(),
                         'storage': {key: os.getenv(key) for key in ('UV_PYTHON_INSTALL_DIR',
                             'UV_CACHE_DIR', 'PIP_CACHE_DIR', 'TMPDIR', 'HF_HOME',
-                            'TRITON_CACHE_DIR', 'TORCH_EXTENSIONS_DIR', 'CUDA_CACHE_PATH')}}) + '\\n')
-if 'get_device_capability' in ' '.join(sys.argv):
-    print(os.getenv('GPU_ARCH', '120'))
-if sys.argv[1:] == ['-']:
+                            'TRITON_CACHE_DIR', 'MIOPEN_USER_DB_PATH')},
+                        'stdin': sys.stdin.read() if sys.argv[1:] == ['-'] else None}) + '\\n')
+if sys.argv[1:] == ['-'] and 'DOWNLOADED_MODEL' in os.environ:
     print(os.environ['DOWNLOADED_MODEL'])
 if os.getenv('FAIL_PIP') and sys.argv[1:3] == ['-m', 'pip']:
     sys.exit(17)
+if sys.argv[1:4] == ['-m', 'pip', 'show']:
+    sys.exit(int(os.getenv('NVIDIA_TRITON_INSTALLED', '0')) ^ 1)
 ''')
         self.log = self.root / 'calls.jsonl'
         self.env = {**os.environ, 'PATH': f'{self.bin}:{os.environ["PATH"]}',
-                    'CUDA_HOME': str(self.cuda), 'CALL_LOG': str(self.log)}
+                    'ROCM_PATH': str(self.rocm), 'CALL_LOG': str(self.log)}
         for key in ('MODEL_PATH', 'MODEL_REPO', 'PYTHON_BIN', 'VENV_DIR', 'APP_DIR',
-                    'TMPDIR', 'HF_HOME', 'TRITON_CACHE_DIR', 'TORCH_EXTENSIONS_DIR',
-                    'CUDA_CACHE_PATH', 'XDG_CACHE_HOME'):
+                    'TMPDIR', 'HF_HOME', 'TRITON_CACHE_DIR', 'MIOPEN_USER_DB_PATH',
+                    'MIOPEN_CUSTOM_CACHE_DIR', 'XDG_CACHE_HOME', 'TORCH_INDEX_URL',
+                    'TORCH_VERSION', 'PYTHON_VERSION'):
             self.env.pop(key, None)
 
     @staticmethod
@@ -82,7 +88,7 @@ if os.getenv('FAIL_PIP') and sys.argv[1:3] == ['-m', 'pip']:
         result = self.run_script('start.sh', '--port', '8001')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.calls()[-1]['model'], str(self.model))
-        self.assertEqual(self.calls()[-1]['cuda'], str(self.cuda))
+        self.assertEqual(self.calls()[-1]['rocm'], str(self.rocm))
         self.assertIn('8001', self.calls()[-1]['args'])
         self.assertFalse((self.root / 'SHOULD_NOT_EXIST').exists())
 
@@ -125,10 +131,26 @@ if os.getenv('FAIL_PIP') and sys.argv[1:3] == ['-m', 'pip']:
         self.assertIn('No config.json', result.stderr)
         self.assertFalse(self.log.exists())
 
-    def test_hopper_installs_fa3(self):
-        result = self.install(GPU_ARCH='90')
+    def test_rocm_torch_index_follows_installed_rocm(self):
+        result = self.install()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertTrue(any('subdirectory=hopper' in ' '.join(c['args']) for c in self.calls()))
+        torch_calls = [c['args'] for c in self.calls() if 'torchvision' in c['args']]
+        self.assertTrue(torch_calls)
+        self.assertIn('https://download.pytorch.org/whl/rocm7.1', torch_calls[0])
+
+    def test_non_rdna4_gpu_is_rejected_before_installing_packages(self):
+        self.executable(self.rocm / 'bin/rocminfo', '#!/bin/sh\necho "  Name: gfx1100"\n')
+        result = self.install()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('gfx1100', result.stderr)
+        self.assertFalse(self.log.exists())
+
+    def test_nvidia_triton_wheel_is_replaced(self):
+        result = self.install(NVIDIA_TRITON_INSTALLED='1')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        args = [' '.join(c['args']) for c in self.calls()]
+        self.assertTrue(any('uninstall -y triton' in a for a in args))
+        self.assertTrue(any('pytorch-triton-rocm' in a for a in args))
 
     def test_install_does_not_start_server_and_repeat_reuses_settings(self):
         result = self.install(MODEL_PATH='/old/environment/model')
@@ -147,7 +169,7 @@ if os.getenv('FAIL_PIP') and sys.argv[1:3] == ['-m', 'pip']:
         shutil.rmtree(self.server / '.venv')
         self.executable(self.bin / 'uv', f'#!{sys.executable}\n' + '''import os, sys
 from pathlib import Path
-assert sys.argv[1:5] == ['venv', '--python', '3.13', '--seed'], sys.argv
+assert sys.argv[1:5] == ['venv', '--python', '3.12', '--seed'], sys.argv
 target = Path(sys.argv[5]) / 'bin/python'
 target.parent.mkdir(parents=True)
 target.write_text(Path(os.environ['PYTHON_TEMPLATE']).read_text())
@@ -162,11 +184,11 @@ target.chmod(0o755)
         self.assertEqual(result.returncode, 0, result.stderr)
         cache = self.server / '.install-cache'
         for key in ('UV_PYTHON_INSTALL_DIR', 'UV_CACHE_DIR', 'PIP_CACHE_DIR', 'TMPDIR',
-                    'TRITON_CACHE_DIR', 'TORCH_EXTENSIONS_DIR', 'CUDA_CACHE_PATH'):
+                    'TRITON_CACHE_DIR'):
             self.assertTrue(Path(self.calls()[-1]['storage'][key]).is_relative_to(cache), key)
         result = self.run_script('start.sh')
         self.assertEqual(result.returncode, 0, result.stderr)
-        for key in ('TMPDIR', 'HF_HOME', 'TRITON_CACHE_DIR', 'TORCH_EXTENSIONS_DIR', 'CUDA_CACHE_PATH'):
+        for key in ('TMPDIR', 'HF_HOME', 'TRITON_CACHE_DIR', 'MIOPEN_USER_DB_PATH'):
             self.assertTrue(Path(self.calls()[-1]['storage'][key]).is_relative_to(cache), key)
 
 

@@ -1,8 +1,10 @@
-"""Centralized GPU architecture profile and hardware-trait resolution.
+"""GPU profile and per-device tuning constants for ROCm (AMD RDNA4, e.g. RX 9070 XT / gfx1201).
 
-Single source of truth for SM90 (Hopper / H100 NVL) vs SM120 (Blackwell / RTX 5090)
-capability checks, kernel dispatch gates, and per-architecture tuning constants.
-Replaces scattered `_is_sm90_device`, `_IS_SM90`, and ad-hoc capability caches.
+Single source of truth for device checks and kernel dispatch knobs.
+
+Note: on ROCm ``torch.cuda.get_device_capability()`` returns the gfx major/minor, so a
+gfx1201 card reports ``(12, 0)``, the same as an NVIDIA SM120 GPU. Never use the
+capability to pick kernels; use ``gcnArchName`` instead.
 """
 from __future__ import annotations
 
@@ -11,8 +13,14 @@ from sash import config
 import torch
 
 
-_CAP_CACHE: dict[int, tuple[int, int]] = {}
-_SM_COUNT_CACHE: dict[int, int] = {}
+SUPPORTED_GFX = ("gfx1200", "gfx1201")   # RDNA4: RX 9060 / RX 9070 (XT)
+
+_GFX_CACHE: dict[int, str] = {}
+_CU_COUNT_CACHE: dict[int, int] = {}
+
+
+def is_rocm() -> bool:
+    return getattr(torch.version, "hip", None) is not None
 
 
 def _resolve_device_index(device=None) -> int | None:
@@ -26,105 +34,76 @@ def _resolve_device_index(device=None) -> int | None:
     return dev.index if dev.index is not None else torch.cuda.current_device()
 
 
-def get_device_capability_cached(device=None) -> tuple[int, int] | None:
+def get_gfx_arch_cached(device=None) -> str | None:
+    """Base gfx target of the device, e.g. ``gfx1201`` (feature suffixes like ``:xnack-`` dropped)."""
     idx = _resolve_device_index(device)
     if idx is None:
         return None
-    cap = _CAP_CACHE.get(idx)
-    if cap is None:
-        cap = torch.cuda.get_device_capability(idx)
-        _CAP_CACHE[idx] = cap
-    return cap
+    gfx = _GFX_CACHE.get(idx)
+    if gfx is None:
+        name = getattr(torch.cuda.get_device_properties(idx), "gcnArchName", "") or ""
+        gfx = name.split(":")[0]
+        _GFX_CACHE[idx] = gfx
+    return gfx
 
 
-def get_sm_count_cached(device=None) -> int:
+def get_cu_count_cached(device=None) -> int:
+    """Compute units (ROCm reports them as multi_processor_count)."""
     idx = _resolve_device_index(device)
     if idx is None:
         return 0
-    cnt = _SM_COUNT_CACHE.get(idx)
+    cnt = _CU_COUNT_CACHE.get(idx)
     if cnt is None:
         cnt = int(torch.cuda.get_device_properties(idx).multi_processor_count)
-        _SM_COUNT_CACHE[idx] = cnt
+        _CU_COUNT_CACHE[idx] = cnt
     return cnt
-
-
-def is_sm90_gpu(device=None) -> bool:
-    """Return True iff the active CUDA device is Hopper SM90 (9.0)."""
-    return get_device_capability_cached(device) == (9, 0)
 
 
 @dataclass(frozen=True)
 class ArchProfile:
     """Immutable per-device hardware & tuning profile."""
 
-    arch_name: str               # "sm90" | "sm120" | "generic"
-    capability: tuple[int, int]  # e.g. (9, 0) or (12, 0)
-    sm_count: int
-    use_fast_accum: bool         # True on SM90 (Hopper FP8 WGMMA), False on SM120
-    kv_backend_kind: str         # "sm90_contig_fp8_vt" | "paged_fp8"
-    decode_nsplit: int           # 33 on 132-SM H100 NVL, 32 on SM120/generic
-    gdn_bv: int                  # 8 on SM90, 16 on SM120/generic
-    draft_block_h: int           # 256 on SM90, 128 on SM120/generic
-    draft_use_fp16: bool         # True on SM90 (cvt.rn.f16x2.e4m3x2), False on SM120
-    vit_attn_mode: str           # "sm90_split96_wgmma" on SM90 | "fa_varlen" on SM120/generic
-    unified_decode_graph: bool   # Default True on SM90; env-overridable via UNIFIED_DECODE_GRAPH
-    fused_fp8_decode: bool       # Default True on SM90; env-overridable via FUSED_FP8_DECODE
-    vit_fp8_opt: bool            # Default True on SM90; env-overridable via VIT_FP8_OPT
-    tp_size: int = 1             # 1 (single GPU) or 2 (SM90 NV12 Fused P2P TP2)
+    arch_name: str               # "rdna4" | "generic"
+    gfx: str                     # e.g. "gfx1201"
+    cu_count: int
+    decode_nsplit: int           # split-KV count of the fused paged FP8 decode attention
+    gdn_bv: int                  # value block of the T=4 GDN decode kernel
+    draft_block_h: int           # hidden block of the reasoning draft head
+    draft_use_fp16: bool         # draft head unpacks FP8 weights to FP16 for tl.dot
+    unified_decode_graph: bool   # one HIP graph per speculative step (UNIFIED_DECODE_GRAPH)
+    fused_fp8_decode: bool       # FP8xFP8 decode trunk + fused Split-K epilogues (FUSED_FP8_DECODE)
+    decode_gemv_f16: bool        # FP8->FP16 Split-K decode GEMV (DECODE_GEMV_F16)
+    vit_fp8_opt: bool            # FP8 ViT blocks (VIT_FP8_OPT)
+    use_fast_accum: bool = False  # _scaled_mm fast accumulation (an NVIDIA option; off on ROCm)
 
     @property
-    def is_sm90(self) -> bool:
-        return self.capability == (9, 0)
-
-    @property
-    def is_sm120(self) -> bool:
-        return self.capability == (12, 0)
+    def is_rdna4(self) -> bool:
+        return self.gfx in SUPPORTED_GFX
 
 
 def resolve_arch_profile(
-    capability: tuple[int, int] | None,
-    sm_count: int = 0,
-    kv_heads: int = 4,
+    gfx: str | None,
+    cu_count: int = 0,
     env: dict[str, str] | None = None,
 ) -> ArchProfile:
-    """Pure resolver for an explicit (capability, sm_count, env) tuple (unit-testable on CPU)."""
-    cap = capability if capability is not None else (0, 0)
-    is_90 = cap == (9, 0)
-    is_120 = cap == (12, 0)
-
-    arch_name = "sm90" if is_90 else ("sm120" if is_120 else "generic")
-    tp_size = config.get_int("TP_SIZE", environ=env)
-    if tp_size not in (1, 2):
-        raise ValueError(f"TP_SIZE must be 1 or 2, got {tp_size}")
-    use_sm90_kv = is_90 and config.get_bool("SM90_FA3_KV", environ=env)
-    kv_backend_kind = "sm90_contig_fp8_vt" if use_sm90_kv else "paged_fp8"
-
-    if use_sm90_kv:
-        default_nsplit = max(32, sm_count // max(kv_heads, 1)) if sm_count else (66 if tp_size == 2 else 33)
-        decode_nsplit = config.get_int("SM90_FP8_NSPLIT", default_nsplit, environ=env)
-    else:
-        decode_nsplit = config.get_int("FUSED_DECODE_NSPLIT", environ=env)
-
+    """Pure resolver for an explicit (gfx, cu_count, env) tuple (unit-testable on CPU)."""
+    gfx = gfx or ""
+    is_rdna4 = gfx in SUPPORTED_GFX
     return ArchProfile(
-        arch_name=arch_name,
-        capability=cap,
-        sm_count=sm_count,
-        use_fast_accum=is_90,
-        kv_backend_kind=kv_backend_kind,
-        decode_nsplit=decode_nsplit,
-        gdn_bv=8 if is_90 else 16,
-        draft_block_h=256 if is_90 else 128,
-        draft_use_fp16=is_90,
-        vit_attn_mode="sm90_split96_wgmma" if is_90 else "fa_varlen",
-        unified_decode_graph=config.get_bool("UNIFIED_DECODE_GRAPH", is_90, environ=env),
-        fused_fp8_decode=config.get_bool("FUSED_FP8_DECODE", is_90, environ=env),
-        vit_fp8_opt=config.get_bool("VIT_FP8_OPT", is_90, environ=env),
-        tp_size=tp_size,
+        arch_name="rdna4" if is_rdna4 else "generic",
+        gfx=gfx,
+        cu_count=cu_count,
+        decode_nsplit=config.get_int("FUSED_DECODE_NSPLIT", environ=env),
+        gdn_bv=16,
+        draft_block_h=128,
+        draft_use_fp16=True,
+        unified_decode_graph=config.get_bool("UNIFIED_DECODE_GRAPH", False, environ=env),
+        fused_fp8_decode=config.get_bool("FUSED_FP8_DECODE", False, environ=env),
+        decode_gemv_f16=config.get_bool("DECODE_GEMV_F16", False, environ=env),
+        vit_fp8_opt=config.get_bool("VIT_FP8_OPT", False, environ=env),
     )
 
 
 def get_arch_profile(device=None, kv_heads: int = 4) -> ArchProfile:
     """Resolve the active ArchProfile for `device` honoring live environment overrides."""
-    cap = get_device_capability_cached(device)
-    sm_count = get_sm_count_cached(device)
-    return resolve_arch_profile(cap, sm_count=sm_count, kv_heads=kv_heads)
+    return resolve_arch_profile(get_gfx_arch_cached(device), cu_count=get_cu_count_cached(device))

@@ -7,8 +7,9 @@ export APP_DIR="$(cd -- "$APP_DIR" && pwd)"
 if [[ "${1:-}" == --help || "${1:-}" == -h ]]; then
     cat <<'EOF'
 Usage: MODEL_PATH=/path/to/checkpoint bash start.sh [server arguments]
-After install.sh, the saved model path and CUDA Toolkit are loaded automatically.
-Defaults: paged split-KV FP8 attention, ViT/decode CUDA graphs, reasoning on, 128K, rebalanced draft4096.
+After install.sh, the saved model path and ROCm location are loaded automatically.
+Defaults: paged FP8 KV, SDPA attention, decode HIP graphs, reasoning on, 128K, rebalanced draft4096.
+On a 16 GB card shared with a game, lower the context, e.g. MAX_LEN=65536 bash start.sh.
 Uses .venv/bin/python if installed; override with PYTHON_BIN or VENV_DIR.
 Alternative download: MODEL_REPO=owner/repo [MODEL_REVISION=sha] [MODEL_CHECKPOINT=subdir].
 Install: pip install --no-build-isolation -e .  |  Verify: python -m sash.check_install --smoke
@@ -34,20 +35,20 @@ fi
 # Default download/runtime caches to the project's data drive; allow explicit overrides.
 export XDG_CACHE_HOME="${XDG_CACHE_HOME:-$APP_DIR/.install-cache/xdg}"
 export HF_HOME="${HF_HOME:-$APP_DIR/.install-cache/huggingface}"
-export TORCH_EXTENSIONS_DIR="${TORCH_EXTENSIONS_DIR:-$APP_DIR/.install-cache/torch-extensions}"
 export TRITON_CACHE_DIR="${TRITON_CACHE_DIR:-$APP_DIR/.install-cache/triton}"
-export CUDA_CACHE_PATH="${CUDA_CACHE_PATH:-$APP_DIR/.install-cache/cuda}"
+export MIOPEN_USER_DB_PATH="${MIOPEN_USER_DB_PATH:-$APP_DIR/.install-cache/miopen}"
+export MIOPEN_CUSTOM_CACHE_DIR="${MIOPEN_CUSTOM_CACHE_DIR:-$APP_DIR/.install-cache/miopen}"
 export TMPDIR="${TMPDIR:-$APP_DIR/.install-cache/tmp}"
-mkdir -p "$XDG_CACHE_HOME" "$HF_HOME" "$TORCH_EXTENSIONS_DIR" "$TRITON_CACHE_DIR" "$CUDA_CACHE_PATH" "$TMPDIR"
+mkdir -p "$XDG_CACHE_HOME" "$HF_HOME" "$TRITON_CACHE_DIR" "$MIOPEN_USER_DB_PATH" "$TMPDIR"
 if [[ -f "$APP_DIR/.install-cache/launch.env" ]]; then
     source "$APP_DIR/.install-cache/launch.env"
     if [[ -z "${MODEL_PATH:-}" && -z "${MODEL_REPO:-}" ]]; then
         export MODEL_PATH="${LUMINE_MODEL_PATH:-}"
     fi
-    export CUDA_HOME="${CUDA_HOME:-${LUMINE_CUDA_HOME:-}}"
-    if [[ -n "$CUDA_HOME" ]]; then
-        export PATH="$CUDA_HOME/bin:$PATH"
-        export LD_LIBRARY_PATH="$CUDA_HOME/lib64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    export ROCM_PATH="${ROCM_PATH:-${LUMINE_ROCM_PATH:-}}"
+    if [[ -n "$ROCM_PATH" ]]; then
+        export PATH="$ROCM_PATH/bin:$PATH"
+        export LD_LIBRARY_PATH="$ROCM_PATH/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
     fi
 fi
 if [[ -z "${PYTHON_BIN:-}" ]]; then

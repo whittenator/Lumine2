@@ -16,7 +16,7 @@ from sash.kernels.mtp_temperature import temperatures_from_env as mtp_temperatur
 from pathlib import Path
 from safetensors.torch import load_file
 from fla.ops.gated_delta_rule import chunk_gated_delta_rule
-from causal_conv1d import causal_conv1d_fn
+from sash.kernels.causal_conv1d import causal_conv1d_fn
 from sash.kernels.arch_profile import get_arch_profile
 from sash.kernels.attention_backend import (
     ATTENTION_BACKEND,  # reported by the server's /health
@@ -50,14 +50,7 @@ from sash.kernels.decode_gemm_bk import (
     splitk_add_rms_norm_fp8,
 )
 from sash.kernels.kv_backend import make_kv_backend
-from sash.kernels.tp2_p2p import (
-    get_tp_ctx,
-    get_tp_rank,
-    get_tp_size,
-    shard_gdn_qkv,
-    shard_vit_qkv,
-    vit_fc1_slice,
-)
+from sash.kernels.fp8_mm import scaled_mm as _fp8_scaled_mm
 from sash.kernels.vit_fp8 import vit_blocks_forward_fp8
 
 MODEL_PATH = config.get_str("MODEL_PATH") or ""
@@ -65,11 +58,11 @@ if not MODEL_PATH:
     raise RuntimeError(
         "MODEL_PATH environment variable must be set to a local model directory containing config.json"
     )
-TP_SIZE = get_tp_size()
-TP_RANK = get_tp_rank()
-DEVICE = f"cuda:{TP_RANK}" if TP_SIZE > 1 else "cuda"
-if TP_SIZE > 1 and torch.cuda.is_available():
-    torch.cuda.set_device(TP_RANK)
+# Single GPU only. The tensor-parallel hooks below (tp_ctx, tp_rank/tp_size) are
+# always None / 0 / 1 in this ROCm fork.
+TP_SIZE = 1
+TP_RANK = 0
+DEVICE = "cuda"   # ROCm exposes the AMD GPU through torch.cuda
 DTYPE  = torch.bfloat16
 
 # ── geometry (derived from model config) ──────────────────────────────────────
@@ -208,13 +201,16 @@ def fp8_quant_w_tensor(w):
 
 _ARCH_PROFILE = get_arch_profile(DEVICE)
 _USE_FAST_ACCUM = _ARCH_PROFILE.use_fast_accum
+# Probe hipBLASLt FP8 support once, before any HIP graph capture (probing syncs).
+from sash.kernels.fp8_mm import fp8_mm_report
+FP8_MM_PATHS = fp8_mm_report(DEVICE) if torch.cuda.is_available() else {}
 
 
 def fp8_linear_tensor(x_fp8, scale_a, w_fp8, scale_s):
-    """Tensor-wise scaled_mm — uses cuBLAS FP8 path (2× faster than row-wise on Ada/Hopper/Blackwell)."""
+    """Tensor-wise scaled_mm (hipBLASLt FP8 path, see fp8_mm)."""
     shape = x_fp8.shape
     x2d   = x_fp8.reshape(-1, shape[-1])
-    out   = torch._scaled_mm(
+    out   = _fp8_scaled_mm(
         x2d, w_fp8.t(), scale_a=scale_a, scale_b=scale_s,
         out_dtype=DTYPE, use_fast_accum=_USE_FAST_ACCUM,
     )
@@ -226,7 +222,7 @@ def _use_tens_f32_fp8(M: int, K: int, N: int) -> bool:
     return M >= 64 and not (K == 4096 and N == 10304)
 
 def _fp8_mm_raw(x2d, w_fp8):
-    return torch._scaled_mm(
+    return _fp8_scaled_mm(
         x2d, w_fp8.t(), scale_a=_UNIT_SCALE, scale_b=_UNIT_SCALE,
         out_dtype=torch.float32, use_fast_accum=_USE_FAST_ACCUM,
     )
@@ -241,7 +237,7 @@ def _fp8_linear_or_raw(x_fp8, scale_a, w_fp8, scale_s, raw_ok: bool = False):
         if raw_ok:
             return raw, scale_a, scale_s
         return fp8_epilogue_scale(raw, scale_a, scale_s, out_dtype=DTYPE).reshape(*shape[:-1], N)
-    return torch._scaled_mm(x2d, w_fp8.t(), scale_a=scale_a, scale_b=scale_s, out_dtype=DTYPE).reshape(*shape[:-1], N)
+    return _fp8_scaled_mm(x2d, w_fp8.t(), scale_a=scale_a, scale_b=scale_s, out_dtype=DTYPE).reshape(*shape[:-1], N)
 
 def fp8_linear(x_fp8, scale_a, w_fp8, scale_s):
     return _fp8_linear_or_raw(x_fp8, scale_a, w_fp8, scale_s, raw_ok=False)
@@ -495,15 +491,11 @@ def load_weights(path, tp_rank: int | None = None, tp_size: int | None = None):
             lw.kn = t(ap + "k_norm.weight")
         else:
             dp = lp + "linear_attn."
-            lw.conv_w   = shard_gdn_qkv(
-                sd[dp + "conv1d.weight"].squeeze(1), DN_KEY_HEADS, DN_VAL_HEADS, DN_DIM, tp_rank, tp_size
-            ).to(DTYPE).to(DEVICE)
+            lw.conv_w   = sd[dp + "conv1d.weight"].squeeze(1).to(DTYPE).to(DEVICE)
             lw.A_log    = slice0(sd[dp + "A_log"]).to(DTYPE).to(DEVICE)
             lw.dt       = slice0(sd[dp + "dt_bias"]).to(DTYPE).to(DEVICE)
             lw.normw    = t(dp + "norm.weight")
-            qkv_sharded = shard_gdn_qkv(
-                sd[dp + "in_proj_qkv.weight"], DN_KEY_HEADS, DN_VAL_HEADS, DN_DIM, tp_rank, tp_size
-            )
+            qkv_sharded = sd[dp + "in_proj_qkv.weight"]
             qkv_fp8, qkv_s = fp8_quant_w(qkv_sharded.to(DTYPE).to(DEVICE))
             z_fp8,   z_s   = q_row_shard(dp + "in_proj_z.weight")
             b_fp8,   b_s   = q_row_shard(dp + "in_proj_b.weight")
@@ -548,14 +540,8 @@ def load_weights(path, tp_rank: int | None = None, tp_size: int | None = None):
         w.vit.heads  = vcfg["num_heads"]          # 12 or 16
         w.vit.depth  = vcfg["depth"]              # 12 or 27
         w.vit.merge  = vcfg["spatial_merge_size"] # 2
-        shard_vit = (
-            tp_size == 2
-            and config.get_bool("TP2_SHARD_VIT")
-            and (w.vit.heads % tp_size == 0)
-            and ((w.vit.hidden // tp_size) % 16 == 0)
-        )
-        w.vit.tp_sharded = shard_vit
-        w.vit.local_heads = w.vit.heads // tp_size if shard_vit else w.vit.heads
+        w.vit.tp_sharded = False
+        w.vit.local_heads = w.vit.heads
         vit_hd = w.vit.hidden // w.vit.heads
         w.vit.patch_w = sd[vp+"patch_embed.proj.weight"].to(DTYPE).to(DEVICE).flatten(1)  # [hidden, 3*T*P*P]
         w.vit.patch_b = sd[vp+"patch_embed.proj.bias"].to(DTYPE).to(DEVICE)
@@ -566,26 +552,10 @@ def load_weights(path, tp_rank: int | None = None, tp_size: int | None = None):
             bp = vp + f"blocks.{i}."; vb = W()
             vb.n1w = t(bp+"norm1.weight"); vb.n1b = t(bp+"norm1.bias")
             vb.n2w = t(bp+"norm2.weight"); vb.n2b = t(bp+"norm2.bias")
-            if shard_vit:
-                qkv_w = shard_vit_qkv(sd[bp+"attn.qkv.weight"], w.vit.heads, vit_hd, tp_rank, tp_size)
-                qkv_b = shard_vit_qkv(sd[bp+"attn.qkv.bias"], w.vit.heads, vit_hd, tp_rank, tp_size)
-                proj_w = slice1(sd[bp+"attn.proj.weight"])
-                fc1_full = sd[bp+"mlp.linear_fc1.weight"]
-                fc1_b_full = sd[bp+"mlp.linear_fc1.bias"]
-                fc2_full = sd[bp+"mlp.linear_fc2.weight"]
-                s0, s1 = vit_fc1_slice(fc1_full.shape[0], tp_rank, tp_size)
-                fc1_w = fc1_full[s0:s1].contiguous()
-                fc1_b = fc1_b_full[s0:s1].contiguous()
-                fc2_w = fc2_full[:, s0:s1].contiguous()
-                vb.qkv_fp8, vb.qkv_s = qt(qkv_w.to(DEVICE)); vb.qkv_b = qkv_b.to(DTYPE).to(DEVICE)
-                vb.proj_fp8, vb.proj_s = qt(proj_w.to(DEVICE)); vb.proj_b = t(bp+"attn.proj.bias")
-                vb.fc1_fp8, vb.fc1_s = qt(fc1_w.to(DEVICE)); vb.fc1_b = fc1_b.to(DTYPE).to(DEVICE)
-                vb.fc2_fp8, vb.fc2_s = qt(fc2_w.to(DEVICE)); vb.fc2_b = t(bp+"mlp.linear_fc2.bias")
-            else:
-                vb.qkv_fp8, vb.qkv_s = qt(sd[bp+"attn.qkv.weight"].to(DEVICE)); vb.qkv_b = t(bp+"attn.qkv.bias")
-                vb.proj_fp8, vb.proj_s = qt(sd[bp+"attn.proj.weight"].to(DEVICE)); vb.proj_b = t(bp+"attn.proj.bias")
-                vb.fc1_fp8, vb.fc1_s = qt(sd[bp+"mlp.linear_fc1.weight"].to(DEVICE)); vb.fc1_b = t(bp+"mlp.linear_fc1.bias")
-                vb.fc2_fp8, vb.fc2_s = qt(sd[bp+"mlp.linear_fc2.weight"].to(DEVICE)); vb.fc2_b = t(bp+"mlp.linear_fc2.bias")
+            vb.qkv_fp8, vb.qkv_s = qt(sd[bp+"attn.qkv.weight"].to(DEVICE)); vb.qkv_b = t(bp+"attn.qkv.bias")
+            vb.proj_fp8, vb.proj_s = qt(sd[bp+"attn.proj.weight"].to(DEVICE)); vb.proj_b = t(bp+"attn.proj.bias")
+            vb.fc1_fp8, vb.fc1_s = qt(sd[bp+"mlp.linear_fc1.weight"].to(DEVICE)); vb.fc1_b = t(bp+"mlp.linear_fc1.bias")
+            vb.fc2_fp8, vb.fc2_s = qt(sd[bp+"mlp.linear_fc2.weight"].to(DEVICE)); vb.fc2_b = t(bp+"mlp.linear_fc2.bias")
             pad_k = ((vb.fc2_fp8.shape[1] + 127) // 128) * 128
             if pad_k > vb.fc2_fp8.shape[1]:
                 vb.fc2_fp8 = F.pad(vb.fc2_fp8, (0, pad_k - vb.fc2_fp8.shape[1])).contiguous()
@@ -948,8 +918,8 @@ def layer_decode(x, prev_down, lw, ex, i, cos, sin):
 def decode_trunk_forward(x, w, ex, cos, sin):
     """Run all 32 decode layers + final RMSNorm -> BF16 hidden [B, T, HIDDEN].
 
-    When `ArchProfile.fused_fp8_decode` is enabled (default on Hopper SM90;
-    opt-in via `FUSED_FP8_DECODE=1` on SM120), uses native FP8xFP8 decode GEMMs
+    When `ArchProfile.fused_fp8_decode` is enabled (opt-in via `FUSED_FP8_DECODE=1`),
+    uses FP8xFP8 decode GEMMs
     with SPLIT_K=1 expanding projections and single-pass fused Split-K reduce +
     (optional NV12 P2P AllReduce when TP_SIZE=2) + residual add + RMSNorm +
     row-wise FP8 quantization epilogues.
@@ -1271,7 +1241,7 @@ def _vit_forward_eager(pixel_values, grid_thw, vit_w):
             and vit_w.hidden <= 2048
             and (vit_w.hidden // vit_w.heads) == 72
         ):
-            xi = vit_blocks_forward_fp8(xi, vit_w, cos, sin, tp_ctx=get_tp_ctx())
+            xi = vit_blocks_forward_fp8(xi, vit_w, cos, sin)
         else:
             for vb in vit_w.blocks:
                 xi = _vit_block(xi, vb, cos, sin, vit_w)
@@ -1358,20 +1328,14 @@ def _target_head(hidden, ex):
 class GraphExecutor:
     """Single-slot MTP inference engine. Owns weights, CUDA buffers, and the captured graph."""
 
-    def __init__(self, w, max_len=MAX_LEN, tp_ctx=None, run_setup_graph: bool = True):
+    def __init__(self, w, max_len=MAX_LEN, run_setup_graph: bool = True):
         self.max_len = max_len
         self.w = w
+        # Single GPU: no tensor-parallel peer or Rank-1 coordinator.
         self._tp2_coord = None
-        if tp_ctx is not None:
-            self.tp_ctx = tp_ctx
-        elif TP_SIZE == 2 and TP_RANK == 0:
-            from sash.kernels.tp2_runtime import TP2Coordinator
-            self._tp2_coord = TP2Coordinator(MODEL_PATH, max_len)
-            self.tp_ctx = self._tp2_coord.tp_ctx
-        else:
-            self.tp_ctx = None
+        self.tp_ctx = None
         self.tp_size = TP_SIZE
-        self.tp_rank = self.tp_ctx.rank if self.tp_ctx is not None else 0
+        self.tp_rank = 0
         self.mtp_action_grammar = config.get_bool("MTP_ACTION_GRAMMAR")
         if self.mtp_action_grammar:
             from sash.kernels.action_grammar_gpu import validate_mtp_action_grammar
@@ -1405,12 +1369,8 @@ class GraphExecutor:
         self.arch = get_arch_profile(DEVICE, kv_heads=LOCAL_KV_HEADS)
         self.kv_backend = make_kv_backend(self.arch, LOCAL_Q_HEADS, LOCAL_KV_HEADS, HEAD_DIM, DTYPE,
                                           config.get_str("KV_CACHE_DTYPE"))
-        self._sm_count = self.arch.sm_count
-        self._use_sm120_prefill = self.kv_backend.uses_sm120_prefill
-        self._use_sm90_fa3_kv = self.kv_backend.is_sm90_contig_fp8
-        self._use_sm90_fp8_kv = self.kv_backend.is_sm90_contig_fp8
-        self._sm90_kv_dtype = self.kv_backend.kv_dtype_name
-        self._sm90_fp8_nsplit = self.kv_backend.nsplit
+        self._kv_dtype_name = self.kv_backend.kv_dtype_name
+        self._decode_nsplit = self.kv_backend.nsplit
         self.kv_seq      = torch.zeros(1, dtype=torch.int32, device=DEVICE)  # shared across all attn layers
         self.kv, self.dn = {}, {}
         for i in range(N_LAYERS):

@@ -1,4 +1,4 @@
-"""Paged-HND FP8 KV cache kernels for SM120 split-KV prefill and decode attention.
+"""Paged-HND FP8 KV cache kernels for split-KV decode attention, append and slide.
 
 All kernels here are byte-for-byte equivalent to their contiguous counterparts; only the
 K/V addressing changes from contiguous `tok*WIDTH + head*HD + d` to paged-HND

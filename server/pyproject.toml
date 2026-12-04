@@ -5,28 +5,22 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "sash"
 version = "0.1.0"
-description = "SASH: real-time serving engine for Qwen3.5 action/reasoning models on Blackwell (SM120) and Hopper (SM90)"
+description = "SASH: real-time serving engine for Qwen3.5 action/reasoning models on AMD RDNA4 (ROCm)"
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
-requires-python = ">=3.13"
-# Validated on SM120 (RTX 5090) with CUDA 13.0. Install a CUDA build of torch and
-# torchvision first; flash-attn and causal-conv1d compile against it, so install
-# this package with `pip install --no-build-isolation -e .` (see docs/INSTALL.md).
-# Hopper's FA3 (flash_attn_3) is not on PyPI and is installed separately.
+requires-python = ">=3.12"
+# ROCm-only fork, adapted for the Radeon RX 9070 XT (gfx1201) under WSL2.
+# Install a ROCm build of torch and torchvision first (install.sh picks the index
+# that matches the installed ROCm); it brings pytorch-triton-rocm. Do not install
+# the NVIDIA `triton` wheel next to it: both provide the `triton` module.
 dependencies = [
-    "torch==2.12.0",
-    "torchvision==0.27.0",
-    "triton==3.7.0",
+    "torch>=2.9",
+    "torchvision",
     "transformers==5.14.1",
     "tokenizers==0.22.2",
     "flash-linear-attention==0.5.0",
     "fla-core==0.5.0",
-    "causal-conv1d==1.6.2.post1",
-    "flash-attn==2.8.3",
-    "nvidia-cutlass-dsl==4.8.1",
-    "apache-tvm-ffi==0.1.15.post2",
-    "cuda-bindings==13.3.1",
     "packaging==26.2",
     "safetensors==0.8.0",
     "Pillow==12.2.0",
@@ -42,7 +36,5 @@ dependencies = [
 include = ["sash*"]
 
 [tool.setuptools.package-data]
-# The trained system prompt and draft vocabularies, and the CUDA/C++ sources
-# that torch.utils.cpp_extension compiles at runtime.
+# The trained system prompt and draft vocabularies.
 sash = ["assets/*"]
-"sash.kernels" = ["*.cu", "*.cpp"]

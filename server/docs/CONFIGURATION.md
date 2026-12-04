@@ -36,10 +36,7 @@ This appendix accompanies the [installation guide](INSTALL.md). Chapters A–I g
       <p align="center"><a href="#hardware"><strong>G. KV Cache and Compute Backends</strong></a></p>
     </td>
     <td width="33%" align="center">
-      <p align="center"><a href="#parallel"><strong>H. Tensor Parallelism (TP2)</strong></a></p>
-    </td>
-    <td width="33%" align="center">
-      <p align="center"><a href="#diagnostics"><strong>I. Diagnostics and Auditing</strong></a></p>
+      <p align="center"><a href="#diagnostics"><strong>H. Diagnostics and Auditing</strong></a></p>
     </td>
   </tr>
 </table>
@@ -200,7 +197,7 @@ Action-frame windows, retained thoughts and cache maintenance. Frame counts here
 
 ## C. Sampling
 
-Target-model temperature and top-p settings for thoughts and actions. You can try adjusting them yourself for better results in a particular game. Draft proposal temperatures are listed under [MTP](#mtp).
+Target-model temperature and top-p settings for thoughts and actions. Draft proposal temperatures are listed under [MTP](#mtp).
 
 ### Common Settings
 
@@ -257,7 +254,7 @@ Target-model temperature and top-p settings for thoughts and actions. You can tr
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">PHASE_<wbr>TOP_<wbr>P_<wbr>IMPL</code></td>
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">str</td>
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">auto</code></td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">Top-p kernel: auto, torch, segmented or bf16_<wbr>histogram. <em>(advanced)</em></td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">Top-p kernel: auto, torch or bf16_<wbr>histogram. <em>(advanced)</em></td>
     </tr>
   </tbody>
 </table>
@@ -488,7 +485,7 @@ Request output limits, image-echo permissions, CPU threads and startup warmup. H
 
 ## G. KV Cache and Compute Backends
 
-KV cache precision, attention backends and architecture-specific kernel switches.
+KV cache precision, attention backend and experimental ROCm kernel switches.
 
 ### Common Settings
 
@@ -506,13 +503,13 @@ KV cache precision, attention backends and architecture-specific kernel switches
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">KV_<wbr>CACHE_<wbr>DTYPE</code></td>
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">fp8</code> | <code style="white-space: normal; overflow-wrap: anywhere;">bf16</code></td>
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">fp8</code></td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">KV cache of the attention layers. fp8 uses the architecture&#x27;s FP8 layout (paged on SM120 and other GPUs, contiguous on SM90); bf16 keeps contiguous BF16 keys and values on any GPU: higher precision, twice the KV memory, FlashAttention decode.</td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">KV cache of the attention layers. fp8 uses the paged FP8 layout; bf16 keeps contiguous BF16 keys and values: higher precision, twice the KV memory, slower decode on ROCm.</td>
     </tr>
     <tr>
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">ATTENTION_<wbr>BACKEND</code></td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">str</td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">—</td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">Prefill attention: fa3 (Hopper) or fa2. Default: fa3 on SM90, fa2 elsewhere.</td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">sdpa</code> | <code style="white-space: normal; overflow-wrap: anywhere;">fa2</code></td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">sdpa</code></td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">Attention: sdpa (PyTorch scaled_<wbr>dot_<wbr>product_<wbr>attention) or fa2 (ROCm Triton build of flash-attn).</td>
     </tr>
   </tbody>
 </table>
@@ -530,40 +527,40 @@ KV cache precision, attention backends and architecture-specific kernel switches
   </thead>
   <tbody>
     <tr>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">SM90_<wbr>FA3_<wbr>KV</code></td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">bool</td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">1</code></td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">SM90: contiguous FP8 KV cache with FA3 prefill. <em>(advanced)</em></td>
-    </tr>
-    <tr>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">SM90_<wbr>FP8_<wbr>NSPLIT</code></td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">int</td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">—</td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">SM90: split-KV count of FP8 decode attention. Default: from SM count. <em>(advanced)</em></td>
-    </tr>
-    <tr>
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">FUSED_<wbr>DECODE_<wbr>NSPLIT</code></td>
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">int</td>
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">32</code></td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">Split count of the fused T=4 decode attention (non-SM90). <em>(advanced)</em></td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">Split count of the fused T=4 paged FP8 decode attention. <em>(advanced)</em></td>
     </tr>
     <tr>
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">UNIFIED_<wbr>DECODE_<wbr>GRAPH</code></td>
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">bool</td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">—</td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">Single CUDA graph per speculative step. Default: on for SM90. <em>(advanced)</em></td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">0</code></td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">Single HIP graph per speculative step (experimental on ROCm). <em>(advanced)</em></td>
     </tr>
     <tr>
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">FUSED_<wbr>FP8_<wbr>DECODE</code></td>
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">bool</td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">—</td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">FP8xFP8 decode trunk with fused Split-K epilogues. Default: on for SM90. <em>(advanced)</em></td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">0</code></td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">FP8xFP8 decode trunk with fused Split-K epilogues (experimental on ROCm). <em>(advanced)</em></td>
+    </tr>
+    <tr>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">DECODE_<wbr>GEMV_<wbr>F16</code></td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">bool</td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">0</code></td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">Split-K decode GEMV that unpacks FP8 weights to FP16 (experimental on ROCm). <em>(advanced)</em></td>
     </tr>
     <tr>
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">VIT_<wbr>FP8_<wbr>OPT</code></td>
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">bool</td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">—</td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">FP8 ViT blocks. Default: on for SM90. <em>(advanced)</em></td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">0</code></td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">FP8 ViT blocks (experimental on ROCm). <em>(advanced)</em></td>
+    </tr>
+    <tr>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">FP8_<wbr>MM_<wbr>FALLBACK</code></td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">bool</td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">0</code></td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">Skip torch._<wbr>scaled_<wbr>mm and run every FP8 GEMM as a BF16 matmul (for hipBLASLt problems). <em>(advanced)</em></td>
     </tr>
     <tr>
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">GDN_<wbr>PREFILL_<wbr>GVA</code></td>
@@ -574,81 +571,9 @@ KV cache precision, attention backends and architecture-specific kernel switches
   </tbody>
 </table>
 
-<a id="parallel"></a>
-
-## H. Tensor Parallelism (TP2)
-
-GPU count, supported pairs and two-GPU execution options. TP_RANK is set by the runtime and should not be configured manually.
-
-### Common Settings
-
-<table width="100%" style="display: table; width: 100%; table-layout: fixed;">
-  <thead>
-    <tr>
-      <th width="26%" align="left" scope="col">Setting</th>
-      <th width="10%" align="left" scope="col">Type</th>
-      <th width="18%" align="left" scope="col">Default</th>
-      <th width="46%" align="left" scope="col">Description</th>
-    </tr>
-  </thead>
-  <tbody>
-    <tr>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">TP_<wbr>SIZE</code></td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">int</td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">1</code></td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">1 or 2 GPUs.</td>
-    </tr>
-    <tr>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">TP2_<wbr>ALLOW_<wbr>ANY_<wbr>PAIR</code></td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">bool</td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">0</code></td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">Accept any peer-capable GPU pair (e.g. NVSwitch SXM5), not only NVLink-bridged NV12.</td>
-    </tr>
-  </tbody>
-</table>
-
-### Advanced Settings
-
-<table width="100%" style="display: table; width: 100%; table-layout: fixed;">
-  <thead>
-    <tr>
-      <th width="26%" align="left" scope="col">Setting</th>
-      <th width="10%" align="left" scope="col">Type</th>
-      <th width="18%" align="left" scope="col">Default</th>
-      <th width="46%" align="left" scope="col">Description</th>
-    </tr>
-  </thead>
-  <tbody>
-    <tr>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">TP2_<wbr>ALLOW_<wbr>PCIE_<wbr>NV12_<wbr>PAIR</code></td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">bool</td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">0</code></td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">Accept a PCIe pair reported as NV12. <em>(advanced)</em></td>
-    </tr>
-    <tr>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">TP2_<wbr>SHARD_<wbr>VIT</code></td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">bool</td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">0</code></td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">Shard the ViT across both GPUs. <em>(advanced)</em></td>
-    </tr>
-    <tr>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">TP2_<wbr>P2P_<wbr>STRICT_<wbr>FENCE</code></td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">bool</td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">0</code></td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">Use system-scope fences in the P2P all-reduce. <em>(advanced)</em></td>
-    </tr>
-    <tr>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">TP_<wbr>RANK</code></td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">int</td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">0</code></td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">Set by the runtime for the Rank-1 worker; do not set. <em>(advanced)</em></td>
-    </tr>
-  </tbody>
-</table>
-
 <a id="diagnostics"></a>
 
-## I. Diagnostics and Auditing
+## H. Diagnostics and Auditing
 
 Advanced checks for post-warmup compilation, speculative decoding and vision-cache correctness.
 

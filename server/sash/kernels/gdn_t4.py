@@ -89,8 +89,7 @@ def gdn_t4(A_log, a, b, dt_bias, q, k, v, h0, scale=1.0,
 
     Returns (o [B,4,HV,V], rec0, rec1, rec2) -- the three rollback snapshots.
 
-    BV=8/num_warps=1 is the measured cold-L2 optimum on Hopper SM90 (132 SMs);
-    BV=16/num_warps=1 is retained for SM120 via ArchProfile.gdn_bv.
+    BV defaults to ArchProfile.gdn_bv (16, inherited from RTX 5090 tuning).
     """
     if BV is None:
         BV = get_arch_profile(v.device).gdn_bv
