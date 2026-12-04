@@ -126,14 +126,19 @@ INDEX_URL=${TORCH_INDEX_URL:-https://download.pytorch.org/whl/rocm$ROCM_MM}
 printf 'PyTorch index: %s\n' "$INDEX_URL"
 TORCH_SPEC=torch
 [[ -z "${TORCH_VERSION:-}" ]] || TORCH_SPEC="torch==$TORCH_VERSION"
-# The ROCm torch wheel brings pytorch-triton-rocm, the Triton build for AMD GPUs.
+# The ROCm torch wheel brings its Triton build for AMD GPUs (triton-rocm, formerly
+# pytorch-triton-rocm).
 "$PYTHON" -m pip install "$TORCH_SPEC" torchvision --index-url "$INDEX_URL"
 "$PYTHON" -m pip install -e "$APP_DIR"
-# The NVIDIA `triton` wheel would shadow pytorch-triton-rocm (same module name).
+# The NVIDIA `triton` wheel would shadow the ROCm Triton build (same module name).
 if "$PYTHON" -m pip show triton >/dev/null 2>&1; then
-    printf 'Removing the NVIDIA triton wheel, which shadows pytorch-triton-rocm.\n'
+    ROCM_TRITON=$("$PYTHON" -c 'import importlib.metadata as m, re
+names = [re.split(r"[\s;<>=~!\[(]", r, maxsplit=1)[0] for r in (m.requires("torch") or [])]
+print(next((n for n in names if "triton" in n.lower() and n.lower() != "triton"), "triton-rocm"))')
+    ROCM_TRITON=${ROCM_TRITON:-triton-rocm}
+    printf 'Removing the NVIDIA triton wheel, which shadows %s.\n' "$ROCM_TRITON"
     "$PYTHON" -m pip uninstall -y triton
-    "$PYTHON" -m pip install --force-reinstall --no-deps pytorch-triton-rocm --index-url "$INDEX_URL"
+    "$PYTHON" -m pip install --force-reinstall --no-deps "$ROCM_TRITON" --index-url "$INDEX_URL"
 fi
 if ((IS_WSL)) && [[ "${KEEP_TORCH_HSA:-0}" != 1 ]]; then
     # AMD's ROCm-on-WSL guide: the wheel's bundled HSA runtime cannot reach the GPU through

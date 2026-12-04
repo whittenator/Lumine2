@@ -150,7 +150,7 @@ if sys.argv[1:4] == ['-m', 'pip', 'show']:
         self.assertEqual(result.returncode, 0, result.stderr)
         args = [' '.join(c['args']) for c in self.calls()]
         self.assertTrue(any('uninstall -y triton' in a for a in args))
-        self.assertTrue(any('pytorch-triton-rocm' in a for a in args))
+        self.assertTrue(any('--force-reinstall --no-deps triton-rocm' in a for a in args))
 
     def test_install_does_not_start_server_and_repeat_reuses_settings(self):
         result = self.install(MODEL_PATH='/old/environment/model')

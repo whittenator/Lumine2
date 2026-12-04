@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import sys
 
 from sash import config
@@ -188,6 +189,26 @@ def _installed(dist: str) -> bool:
         return False
 
 
+def _triton_dist() -> str | None:
+    """Distribution that provides the `triton` module for this torch build.
+
+    ROCm wheels have shipped it as `pytorch-triton-rocm` and, since torch 2.14 /
+    ROCm 7.2, as `triton-rocm`; ask torch's own requirements before guessing.
+    """
+    try:
+        requirements = importlib.metadata.requires('torch') or []
+    except importlib.metadata.PackageNotFoundError:
+        requirements = []
+    for requirement in requirements:
+        name = re.split(r'[\s;<>=~!\[(]', requirement, maxsplit=1)[0]
+        if 'triton' in name.lower() and _installed(name):
+            return name
+    for name in ('triton-rocm', 'pytorch-triton-rocm', 'triton'):
+        if _installed(name):
+            return name
+    return None
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--imports-only', action='store_true', help='No GPU required; for image builds')
@@ -215,7 +236,10 @@ def main():
     from transformers.image_processing_utils_fast import SizeDict  # noqa: F401
     from fla.ops.gated_delta_rule import chunk_gated_delta_rule  # noqa: F401
     packages = ['torch', 'torchvision', 'transformers', 'flash-linear-attention']
-    packages.append('pytorch-triton-rocm' if _installed('pytorch-triton-rocm') else 'triton')
+    triton_dist = _triton_dist()
+    if triton_dist is None:
+        raise RuntimeError('No Triton package found; the ROCm torch wheel should install triton-rocm.')
+    packages.append(triton_dist)
     if ATTENTION_BACKEND == 'fa2':
         packages.append('flash_attn')
     versions = {p: importlib.metadata.version(p) for p in packages}
@@ -235,6 +259,12 @@ def main():
                      'sash.kernels.spec_sampler_exact_parallel', 'sash.kernels.paged_kv',
                      'sash.kernels.vit_fp8'):
             importlib.import_module(name)
+        import triton
+        target = triton.runtime.driver.active.get_current_target()
+        result['triton_target'] = f'{target.backend}:{target.arch}'
+        if target.backend != 'hip':
+            raise RuntimeError(f'Triton targets {target.backend!r}, not hip: the NVIDIA triton wheel '
+                               f'is shadowing {triton_dist}. Rerun install.sh.')
         from sash.kernels.arch_profile import SUPPORTED_GFX, get_arch_profile
         arch = get_arch_profile()
         props = torch.cuda.get_device_properties(0)
