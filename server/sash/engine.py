@@ -177,12 +177,48 @@ VIT_THETA        = 10000.0  # vision RoPE theta (same across model sizes)
 # ── FP8 quant ─────────────────────────────────────────────────────────────────
 _FP8MAX = float(torch.finfo(torch.float8_e4m3fn).max)  # 448.0
 
-def fp8_quant_w(w):
+# Rows per chunk when quantizing weights. The vocabulary-sized lm_head/embedding is
+# ~2 GB in BF16; a whole-tensor .float() would allocate 4 GB temporaries several times
+# over, which does not fit beside the rest of the model on a 16 GB GPU.
+_QUANT_CHUNK_ELEMS = 1 << 26
+
+
+def _chunk_rows(w) -> int:
+    row = max(1, w[0].numel()) if w.dim() > 1 else 1
+    return max(1, _QUANT_CHUNK_ELEMS // row)
+
+
+def _amax_chunked(w):
+    """Max |w| in float32, finite-checked, without a full-size float32 copy."""
     from sash.kernels.decode_dequant import require_finite_weights
-    require_finite_weights(w)
-    amax    = w.float().abs().max().clamp(min=1e-12)
+    if w.dim() < 2:
+        require_finite_weights(w)
+        return w.float().abs().max()
+    step = _chunk_rows(w)
+    amax = torch.zeros((), dtype=torch.float32, device=w.device)
+    for i in range(0, w.shape[0], step):
+        part = w[i:i + step]
+        require_finite_weights(part)
+        amax = torch.maximum(amax, part.abs().max().float())
+    return amax
+
+
+def _to_fp8_chunked(w, scale_w):
+    """(w * scale_w).clamp(+-448) -> e4m3, computed in float32 one chunk at a time."""
+    out = torch.empty(w.shape, dtype=torch.float8_e4m3fn, device=w.device)
+    if w.dim() < 2:
+        out.copy_((w.float() * scale_w).clamp(-_FP8MAX, _FP8MAX))
+        return out
+    step = _chunk_rows(w)
+    for i in range(0, w.shape[0], step):
+        out[i:i + step] = (w[i:i + step].float() * scale_w).clamp(-_FP8MAX, _FP8MAX).to(torch.float8_e4m3fn)
+    return out
+
+
+def fp8_quant_w(w):
+    amax    = _amax_chunked(w).clamp(min=1e-12)
     scale_w = _FP8MAX / amax
-    w_fp8   = (w.float() * scale_w).clamp(-_FP8MAX, _FP8MAX).to(torch.float8_e4m3fn)
+    w_fp8   = _to_fp8_chunked(w, scale_w)
     scale_s = (1.0 / scale_w).to(torch.float32).view(1, 1).expand(1, w.shape[0]).contiguous()
     return w_fp8, scale_s
 
@@ -194,8 +230,8 @@ def fp8_quant_act(x):
 
 def fp8_quant_w_tensor(w):
     """Per-tensor weight quant — scalar scale for tensor-wise _scaled_mm."""
-    amax    = w.float().abs().max().clamp(min=1e-12)
-    w_fp8   = (w.float() * (_FP8MAX / amax)).clamp(-_FP8MAX, _FP8MAX).to(torch.float8_e4m3fn)
+    amax    = _amax_chunked(w).clamp(min=1e-12)
+    w_fp8   = _to_fp8_chunked(w, _FP8MAX / amax)
     scale_s = (amax / _FP8MAX).to(torch.float32).view(1)
     return w_fp8, scale_s
 
