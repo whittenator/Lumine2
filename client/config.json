@@ -31,6 +31,11 @@
       "instruction": "Progress through the main storyline",
       "handoff_release_keys": ["W", "A", "S", "D"],
       "process_name": "Spider-Man2.exe"
+    },
+    "world_of_warcraft_forever_en": {
+      "instruction": "Level the Mining and Blacksmithing professions: find and mine ore deposits, smelt the ore into bars at a forge, and craft items at an anvil. Avoid fighting monsters.",
+      "handoff_release_keys": ["W", "A", "S", "D", "Q", "E"],
+      "process_name": "Wow.exe"
     }
   }
 }
