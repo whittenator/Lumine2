@@ -120,7 +120,7 @@ if [[ ! -e "$APP_DIR/.venv" ]]; then
 fi
 PYTHON="$APP_DIR/.venv/bin/python"
 [[ -x "$PYTHON" ]] || fail 'server/.venv is not a Linux environment. Move it aside and rerun.'
-"$PYTHON" -m pip install --upgrade pip setuptools wheel packaging
+"$PYTHON" -m pip install --upgrade pip setuptools wheel
 ROCM_MM=$(cut -d. -f1,2 <<<"$ROCM_VERSION")
 INDEX_URL=${TORCH_INDEX_URL:-https://download.pytorch.org/whl/rocm$ROCM_MM}
 printf 'PyTorch index: %s\n' "$INDEX_URL"
