@@ -749,7 +749,10 @@ def _populate_mtp_prefill_chunk(ex, e_tail, x_tail, rc_tail, rs_tail, max_tokens
     M = min(max(L - 1, 0), max(0, int(max_tokens)))
     if M <= 0 or getattr(ex, "mtp_kc", None) is None:
         return 0
-    cur = int(getattr(ex, "_mtp_seq_cpu", ex.mtp_seq.item()))
+    # The default must not be evaluated eagerly: mtp_seq.item() waits for every queued
+    # GPU kernel, which stalls prefill when the CPU-side counter is already available.
+    cur = getattr(ex, "_mtp_seq_cpu", None)
+    cur = int(ex.mtp_seq.item() if cur is None else cur)
     avail = ex.mtp_max_len - cur
     if avail <= 0:
         return 0
