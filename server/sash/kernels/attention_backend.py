@@ -38,11 +38,60 @@ def _sdpa(q, k, v, attn_mask=None, is_causal=False, scale=None):
                                           scale=scale)
 
 
-def _lower_right_causal_mask(tq: int, tk: int, device) -> torch.Tensor:
-    """Boolean [tq, tk] mask, True where query i may attend key j (j <= tk - tq + i)."""
-    qi = torch.arange(tq, device=device).unsqueeze(1)
-    kj = torch.arange(tk, device=device).unsqueeze(0)
-    return kj <= qi + (tk - tq)
+# A boolean mask sends SDPA to its math path, which materializes float32 scores of
+# shape [B, H, Tq, Tk]. For an 893-token frame against a 20k-token context that is
+# over 1 GB per call, and the allocator keeps the peak. On a 16 GB card shared with
+# a game that pushes Windows into evicting GPU memory, which stalls prefill for
+# seconds. Above this size the scores are computed in key chunks instead.
+_MASKED_SCORE_BYTES = 32 << 20
+
+
+def _masked_attn(q, k, v, limit, scale=None):
+    """Attention on [B, H, T, D] tensors where query i of row b sees keys 0..limit[b, i].
+
+    ``limit`` is an int64 tensor of shape [B or 1, Tq]. Every shape is static and
+    nothing is read back to the host, so the call can be captured in a HIP graph.
+    """
+    B, Hq, Tq, D = q.shape
+    Hk, Tk = k.shape[1], k.shape[2]
+    kj = torch.arange(Tk, device=q.device)
+    if B * Hq * Tq * Tk * 4 <= _MASKED_SCORE_BYTES:
+        mask = (kj.view(1, 1, Tk) <= limit.unsqueeze(-1)).unsqueeze(1)    # [B, 1, Tq, Tk]
+        return _sdpa(q, k, v, attn_mask=mask, scale=scale)
+    return _chunked_masked_attn(q, k, v, limit, kj, scale)
+
+
+def _chunked_masked_attn(q, k, v, limit, kj, scale=None):
+    """Exact masked attention with an online softmax over key chunks (float32 math).
+
+    Peak memory is one [B, Hq, Tq, chunk] score block, and grouped key/value heads
+    are broadcast instead of repeated.
+    """
+    B, Hq, Tq, D = q.shape
+    Hk, Tk, Dv = k.shape[1], k.shape[2], v.shape[-1]
+    rep = Hq // Hk
+    scale = D ** -0.5 if scale is None else scale
+    chunk = max(128, (_MASKED_SCORE_BYTES // (B * Hq * Tq * 4)) // 128 * 128)
+    # Query head h reads key head h // rep (repeat_interleave order), so the rep query
+    # heads of one key head are contiguous and fold into the row dimension.
+    qf = (q.float() * scale).reshape(B, Hk, rep * Tq, D)
+    lim = limit.expand(B, Tq).repeat(1, rep).view(B, 1, rep * Tq, 1)
+    m = torch.full((B, Hk, rep * Tq, 1), float("-inf"), device=q.device)
+    l = torch.zeros((B, Hk, rep * Tq, 1), device=q.device)
+    acc = torch.zeros((B, Hk, rep * Tq, Dv), device=q.device)
+    for s in range(0, Tk, chunk):
+        e = min(Tk, s + chunk)
+        sc = qf @ k[:, :, s:e].float().transpose(-1, -2)                  # [B, Hk, rep*Tq, c]
+        sc.masked_fill_(kj[s:e].view(1, 1, 1, e - s) > lim, float("-inf"))
+        m_new = torch.maximum(m, sc.amax(dim=-1, keepdim=True))
+        m_safe = torch.where(torch.isinf(m_new), torch.zeros_like(m_new), m_new)
+        p = torch.exp(sc - m_safe)
+        alpha = torch.exp(m - m_safe)
+        l = l * alpha + p.sum(dim=-1, keepdim=True)
+        acc = acc * alpha + p @ v[:, :, s:e].float()
+        m = m_new
+    out = acc / l.clamp_min(1e-30)
+    return out.view(B, Hk, rep, Tq, Dv).reshape(B, Hq, Tq, Dv).to(q.dtype)
 
 
 def sdpa_attn_func(q, k, v, causal: bool = False, softmax_scale=None):
@@ -57,8 +106,8 @@ def sdpa_attn_func(q, k, v, causal: bool = False, softmax_scale=None):
         # One query at the end of the keys sees every key.
         out = _sdpa(qt, kt, vt, scale=softmax_scale)
     else:
-        mask = _lower_right_causal_mask(tq, tk, q.device)
-        out = _sdpa(qt, kt, vt, attn_mask=mask, scale=softmax_scale)
+        limit = (torch.arange(tq, device=q.device) + (tk - tq)).unsqueeze(0)
+        out = _masked_attn(qt, kt, vt, limit, scale=softmax_scale)
     return out.transpose(1, 2)
 
 
@@ -71,7 +120,6 @@ def sdpa_attn_with_kvcache(q, k_cache, v_cache, k=None, v=None, cache_seqlens=No
     the whole cache is read and positions past each row's length are masked out.
     """
     B, T = q.shape[0], q.shape[1]
-    L = k_cache.shape[1]
     device = q.device
     if cache_seqlens is None:
         lens = torch.zeros(B, dtype=torch.int64, device=device)
@@ -86,14 +134,12 @@ def sdpa_attn_with_kvcache(q, k_cache, v_cache, k=None, v=None, cache_seqlens=No
             k_cache[b].index_copy_(0, pos, k[b].to(k_cache.dtype))
             v_cache[b].index_copy_(0, pos, v[b].to(v_cache.dtype))
     total = lens + (T if k is not None else 0)                          # [B]
-    kj = torch.arange(L, device=device).view(1, 1, L)
     if causal:
-        limit = (total.view(B, 1) - T + steps.view(1, T)).unsqueeze(-1)   # [B, T, 1]
-        mask = kj <= limit
+        limit = total.view(B, 1) - T + steps.view(1, T)                  # [B, T]
     else:
-        mask = (kj < total.view(B, 1, 1)).expand(B, T, L)
-    out = _sdpa(q.transpose(1, 2), k_cache.transpose(1, 2), v_cache.transpose(1, 2),
-                attn_mask=mask.unsqueeze(1), scale=softmax_scale)
+        limit = (total.view(B, 1) - 1).expand(B, T)
+    out = _masked_attn(q.transpose(1, 2), k_cache.transpose(1, 2), v_cache.transpose(1, 2),
+                       limit, scale=softmax_scale)
     return out.transpose(1, 2)
 
 

@@ -204,6 +204,7 @@ def init_engine() -> None:
     global _weights, _executor, _processor, _ip, _ps, _ms, _tps, _ev
     print(f"Loading weights from {MODEL_PATH} ...", flush=True)
     _weights = engine.load_weights(MODEL_PATH)
+    _release_cached_gpu_memory("after loading weights")
     _executor = GraphExecutor(_weights)
     _processor = AutoProcessor.from_pretrained(MODEL_PATH)
     _ip = _processor.image_processor
@@ -444,6 +445,34 @@ def _schedule_context_compact() -> None:
     _context_compact_pool.submit(_drain_pending_context_compact)
 
 
+def _gpu_memory() -> dict:
+    """This process's GPU memory and the device's free memory, in GiB."""
+    if not torch.cuda.is_available():
+        return {}
+    free, total = torch.cuda.mem_get_info()
+    gib = 1 << 30
+    return {
+        "allocated_gib": round(torch.cuda.memory_allocated() / gib, 2),
+        "reserved_gib": round(torch.cuda.memory_reserved() / gib, 2),
+        "peak_allocated_gib": round(torch.cuda.max_memory_allocated() / gib, 2),
+        "device_free_gib": round(free / gib, 2),
+        "device_total_gib": round(total / gib, 2),
+    }
+
+
+def _release_cached_gpu_memory(stage: str) -> None:
+    """Return blocks the caching allocator holds but no tensor uses, then log memory.
+
+    The GPU is shared with the game, so memory left over from loading or warmup must
+    not stay reserved by this process.
+    """
+    if not torch.cuda.is_available():
+        return
+    torch.cuda.synchronize()
+    torch.cuda.empty_cache()
+    print(f"[GPU memory] {stage}: {_gpu_memory()}", flush=True)
+
+
 def _warmup_and_arm_executor() -> None:
     """Warm orthogonal Triton specialization shapes, clean reset, and arm post-warmup JIT guard."""
     if config.get_bool("SKIP_ENGINE_WARMUP"):
@@ -468,6 +497,7 @@ def _warmup_and_arm_executor() -> None:
         f"strict={arm_snap['strict']})",
         flush=True,
     )
+    _release_cached_gpu_memory("after warmup")
 
 
 
@@ -1901,6 +1931,7 @@ def _stream_checked_reasoning(messages, max_tokens, base, parse_ms, action_only=
     log_extras = {key: value for key, value in extras.items() if key != "reasoning_context"}
     pos_before = log_extras.pop("pos_before")
     _emit({**log_extras, "event": "request", "turn": turn_idx, "stream": True,
+           "gpu_memory": _gpu_memory(),
            "stream_buffered": True, "reasoning": _reasoning,
            "cycle_reset": cycle_reset,
            "n_history": max(0, sum(m["role"] == "user" for m in messages) - 1),
@@ -2123,6 +2154,7 @@ async def chat_completions(request: Request):
                     _emit({
                         "event":          "request",
                         "request_id":     request_id,
+                        "gpu_memory":     _gpu_memory(),
                         "generated_token_ids": extras_local.get("generated_token_ids"),
                         "mtp_phase_metrics": extras_local.get("mtp_phase_metrics"),
                         "phase_decode_timing": extras_local.get("phase_decode_timing"),
@@ -2387,6 +2419,7 @@ async def health():
             "fused_fp8_decode": bool(getattr(getattr(_executor, "arch", None), "fused_fp8_decode", False)),
             "vit_fp8_opt": bool(getattr(getattr(_executor, "arch", None), "vit_fp8_opt", False)),
             "kv_dtype": getattr(_executor, "_kv_dtype_name", "paged_fp8"),
+            "gpu_memory": _gpu_memory(),
             **_jit_health,
             "jpeg_decoder": "torchvision" if _tv_decode_jpeg is not None else "PIL",
             "mtp_local_prefill": mtp_local_prefill,
