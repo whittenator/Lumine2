@@ -506,6 +506,12 @@ MODEL_PATH=/path/to/local/model MAX_LEN=131072 bash start.sh --port 8000
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">注意力层 KV 缓存的数据类型。fp8 使用分页 FP8 布局；bf16 使用连续 BF16 键值缓存，精度更高、KV 显存占用加倍，在 ROCm 上解码更慢。</td>
     </tr>
     <tr>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">EMBED_<wbr>DTYPE</code></td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">fp8</code> | <code style="white-space: normal; overflow-wrap: anywhere;">bf16</code></td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">fp8</code></td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">GPU 上词嵌入表的数据类型。fp8 以 FP8 存储并为每行保留一个缩放系数（约 1 GB，而非 2 GB，适合与游戏共用的 GPU）；bf16 保持检查点精度。</td>
+    </tr>
+    <tr>
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">ATTENTION_<wbr>BACKEND</code></td>
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">sdpa</code> | <code style="white-space: normal; overflow-wrap: anywhere;">fa2</code></td>
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">sdpa</code></td>

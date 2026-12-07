@@ -461,6 +461,51 @@ def _load_reasoning_draft_head(w, src_fp8, src_s, tp_rank: int = 0, tp_size: int
     print(f"[reasoning draft head] shortlist K={len(ids)} "
           f"({w.reason_draft_lm_fp8.numel()/1e6:.1f} MB vs {src_fp8.numel()/1e6:.0f} MB full)")
 
+class TokenEmbedding:
+    """Token embedding table, kept as BF16 or as FP8 with one scale per row.
+
+    Called like F.embedding: ``embed(ids)`` returns BF16 rows. Lookups use static
+    shapes and no host sync, so they can be captured in a HIP graph.
+    """
+
+    def __init__(self, weight_cpu, dtype_name: str):
+        self.dtype_name = dtype_name
+        if dtype_name == "bf16":
+            self.weight = weight_cpu.to(DTYPE).to(DEVICE)
+            self.codes = self.scale = None
+            return
+        self.weight = None
+        codes = torch.empty(weight_cpu.shape, dtype=torch.uint8, device=DEVICE)
+        scale = torch.empty((weight_cpu.shape[0], 1), dtype=DTYPE, device=DEVICE)
+        step = max(1, (1 << 24) // max(1, weight_cpu.shape[1]))
+        for i in range(0, weight_cpu.shape[0], step):
+            rows = weight_cpu[i:i + step].to(DEVICE).float()
+            amax = rows.abs().amax(dim=1, keepdim=True).clamp(min=1e-12)
+            s = (amax / _FP8MAX).to(DTYPE).float()       # the scale is stored in BF16
+            q = (rows / s).clamp(-_FP8MAX, _FP8MAX).to(torch.float8_e4m3fn)
+            codes[i:i + step] = q.view(torch.uint8)
+            scale[i:i + step] = s.to(DTYPE)
+        self.codes, self.scale = codes, scale
+
+    def __call__(self, ids):
+        if self.weight is not None:
+            return F.embedding(ids, self.weight)
+        rows = F.embedding(ids, self.codes).view(torch.float8_e4m3fn).to(DTYPE)
+        return rows * F.embedding(ids, self.scale)
+
+    @property
+    def nbytes(self) -> int:
+        if self.weight is not None:
+            return self.weight.numel() * self.weight.element_size()
+        return self.codes.numel() + self.scale.numel() * self.scale.element_size()
+
+
+def make_token_embedding(weight_cpu) -> TokenEmbedding:
+    from sash.kernels.decode_dequant import require_finite_weights
+    require_finite_weights(weight_cpu)
+    return TokenEmbedding(weight_cpu, (config.get_str("EMBED_DTYPE") or "fp8").lower())
+
+
 def load_weights(path, tp_rank: int | None = None, tp_size: int | None = None):
     tp_size = TP_SIZE if tp_size is None else int(tp_size)
     tp_rank = TP_RANK if tp_rank is None else int(tp_rank)
@@ -487,7 +532,7 @@ def load_weights(path, tp_rank: int | None = None, tp_size: int | None = None):
     w        = W()
     w.tp_rank = tp_rank
     w.tp_size = tp_size
-    w.embed  = t("model.language_model.embed_tokens.weight")
+    w.embed  = make_token_embedding(sd["model.language_model.embed_tokens.weight"])
     w.norm   = t("model.language_model.norm.weight")
     lm_key   = "lm_head.weight" if "lm_head.weight" in sd else "model.language_model.embed_tokens.weight"
     lm_fp8_full, lm_s_full = fp8_quant_w(sd[lm_key].to(DTYPE).to(DEVICE))
@@ -784,7 +829,7 @@ def _populate_mtp_prefill_chunk(ex, e_tail, x_tail, rc_tail, rs_tail, max_tokens
 
 def _prefill(input_ids, ex, req, pixel_values=None, grid_thw=None):
     T = input_ids.shape[1]
-    x = F.embedding(input_ids, ex.w.embed)
+    x = ex.w.embed(input_ids)
     vis_override = getattr(ex, "_next_prefill_vision_embeds", None)
     skip_lm_head = bool(getattr(ex, "_next_prefill_skip_lm_head", False))
     p2p_vis_rows = int(getattr(ex, "_next_prefill_p2p_vis_rows", 0))
@@ -1132,7 +1177,7 @@ def _draft_sample(draft_logits, w):
 
 def _mtp_fc(hidden, cur_id, ex):
     w = ex.w
-    embed = F.embedding(cur_id, w.embed)
+    embed = w.embed(cur_id)
     cat = torch.cat([gemma_rms_norm(embed,  w.mtp.pre_fc_norm_e),
                      gemma_rms_norm(hidden, w.mtp.pre_fc_norm_h)], dim=-1)
     return fp8w_bf16a_gemm(cat, w.mtp.fc_fp8, w.mtp.fc_s)
@@ -1786,7 +1831,7 @@ class GraphExecutor:
         for _ in range(3):
             self.cos.copy_(self.rope_cos[pos:pos+T])
             self.sin.copy_(self.rope_sin[pos:pos+T])
-            x = F.embedding(self.tok, w.embed)
+            x = w.embed(self.tok)
             hidden = decode_trunk_forward(x, w, self, self.cos, self.sin)
             self.kv_seq += T   # external increment — not captured in graph
             _target_head(hidden, self)
@@ -1805,7 +1850,7 @@ class GraphExecutor:
         g1 = torch.cuda.CUDAGraph()
         self.capturing = True
         with torch.cuda.graph(g1):
-            x = F.embedding(self.tok, w.embed)
+            x = w.embed(self.tok)
             hidden = decode_trunk_forward(x, w, self, self.cos, self.sin)
             out = _target_head(hidden, self)   # [1, T, VOCAB] (or half shard on rank 1)
         self.capturing = False

@@ -166,6 +166,12 @@ SETTINGS: tuple[Setting, ...] = (
        "BF16 keys and values: higher precision, twice the KV memory, slower decode on ROCm.",
        "注意力层 KV 缓存的数据类型。fp8 使用分页 FP8 布局；bf16 使用连续 BF16 键值缓存，精度更高、KV 显存占用加倍，在 ROCm 上解码更慢。",
        choices=("fp8", "bf16")),
+    _s("EMBED_DTYPE", "str", "fp8", HARDWARE,
+       "Token embedding table on the GPU. fp8 stores it as FP8 with one scale per row (about "
+       "1 GB instead of 2 GB, for GPUs shared with a game); bf16 keeps the checkpoint precision.",
+       "GPU 上词嵌入表的数据类型。fp8 以 FP8 存储并为每行保留一个缩放系数（约 1 GB，而非 2 GB，"
+       "适合与游戏共用的 GPU）；bf16 保持检查点精度。",
+       choices=("fp8", "bf16")),
     _s("ATTENTION_BACKEND", "str", "sdpa", HARDWARE,
        "Attention: sdpa (PyTorch scaled_dot_product_attention) or fa2 (ROCm Triton build of flash-attn).",
        "注意力后端：sdpa（PyTorch scaled_dot_product_attention）或 fa2（flash-attn 的 ROCm Triton 版本）。",

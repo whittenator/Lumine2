@@ -289,7 +289,7 @@ def install(ex):
         ex.tok[:, 1:2].copy_(ex.spec_d0)
         ex.tok[:, 2:3].copy_(d1)
         ex.tok[:, 3:4].copy_(d2)
-        x = F.embedding(ex.tok, ex.w.embed)
+        x = ex.w.embed(ex.tok)
         hidden = decode_trunk_forward(x, ex.w, ex, ex.cos, ex.sin)
         logits = _target_head(hidden, ex)
         ex.hidden.copy_(hidden)

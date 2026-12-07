@@ -506,6 +506,12 @@ KV cache precision, attention backend and experimental ROCm kernel switches.
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">KV cache of the attention layers. fp8 uses the paged FP8 layout; bf16 keeps contiguous BF16 keys and values: higher precision, twice the KV memory, slower decode on ROCm.</td>
     </tr>
     <tr>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">EMBED_<wbr>DTYPE</code></td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">fp8</code> | <code style="white-space: normal; overflow-wrap: anywhere;">bf16</code></td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">fp8</code></td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">Token embedding table on the GPU. fp8 stores it as FP8 with one scale per row (about 1 GB instead of 2 GB, for GPUs shared with a game); bf16 keeps the checkpoint precision.</td>
+    </tr>
+    <tr>
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">ATTENTION_<wbr>BACKEND</code></td>
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">sdpa</code> | <code style="white-space: normal; overflow-wrap: anywhere;">fa2</code></td>
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">sdpa</code></td>
