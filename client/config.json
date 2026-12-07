@@ -36,6 +36,11 @@
       "instruction": "Level the Mining and Blacksmithing professions: find and mine ore deposits, smelt the ore into bars at a forge, and craft items at an anvil. Avoid fighting monsters.",
       "handoff_release_keys": ["W", "A", "S", "D", "Q", "E"],
       "process_name": "Wow.exe"
+    },
+    "world_of_warcraft_forever_questing_en": {
+      "instruction": "Complete quests: accept quests from NPCs with a yellow !, finish the objectives shown in the quest tracker, and turn them in at NPCs with a yellow ?. Keep the character alive.",
+      "handoff_release_keys": ["W", "A", "S", "D", "Q", "E"],
+      "process_name": "Wow.exe"
     }
   }
 }

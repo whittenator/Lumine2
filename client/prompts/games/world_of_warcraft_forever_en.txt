@@ -67,6 +67,11 @@ The character is a Warrior who levels the Mining and Blacksmithing professions. 
 - When the bags are full, visit a vendor and right-click (RB) unneeded items in the bags to sell them; right-click the vendor (RB) to open the shop.
 - Hostile monsters have red names. Avoid walking into groups of them when moving between deposits.
 
+**Death and reviving**
+- When the character dies, click the Release Spirit button (LB) if it appears. The character becomes a ghost and the world turns gray.
+- Follow the red arrow on the minimap back to the corpse: turn until the arrow points straight up, then walk forward.
+- Close to the corpse, a pop-up asks whether to revive; click the accept / Resurrect button (LB). Then sit (X) to regain health before continuing, and avoid the monster that killed you.
+
 **Basic controls for the current game**
 Movement
 Move forward: W
