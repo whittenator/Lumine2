@@ -73,8 +73,10 @@ The character is a Warrior. The goal is to complete quests: accept them from que
 - If the character is stuck against a wall or object, back up (S), turn (A or D), and try another path; jump (Space) over small obstacles.
 
 **Combat**
-- Target an enemy with Tab or by left-clicking it (LB), face it, and walk into melee range; right-click it (RB) to start auto-attack.
-- Use the action bar abilities while fighting. Warriors build rage by attacking and taking damage; abilities that need more rage than you have are grayed out.
+- Target an enemy with Tab or by left-clicking it (LB) and face it.
+- Open with Charge (Two) to rush into melee range; it only works from a distance outside melee range and outside combat. If Charge is not usable, walk up to the enemy.
+- In melee range, press Attack (One) to start auto-attack, then apply Rend (Four) once and use Heroic Strike (Three) whenever there is enough rage.
+- Warriors build rage by attacking and taking damage; abilities that need more rage than you have are grayed out.
 - Fight one monster at a time. Avoid running into groups, and do not attack monsters much higher in level than the character (their level is shown on the target portrait; red or skull levels are too dangerous).
 - If health drops low and the enemy is still strong, run away from it.
 - After a fight, if health is below about half, sit down (X) and wait until health is full before the next fight. Moving stands the character up again.
@@ -109,8 +111,10 @@ Close the current window: Esc
 Targeting and combat
 Target the nearest enemy: Tab
 Target yourself: F1
-Attack the current target / use an ability: action bar slot keys
-Action bar slots 1-12: One Two Three Four Five Six Seven Eight Nine Zero - =
+Attack (start auto-attack): One
+Charge (rush to the target from range): Two
+Heroic Strike (strong attack, costs rage): Three
+Rend (bleed damage over time, costs rage): Four
 
 Interface
 Open all bags: B
